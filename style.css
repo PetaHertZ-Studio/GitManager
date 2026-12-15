@@ -197,6 +197,8 @@ html { scroll-padding-bottom: 76px; }
 .repair-error > span { flex: 1 1 200px; min-width: 0; white-space: pre-wrap; }
 .repair-error .button { color: inherit; margin-inline-start: auto; }
 .init-success { margin: 12px 0 0; color: var(--on-tonal); }
+#open-remote-config { min-height: 30px; margin: 3px -9px 0; padding: 4px 9px; font-size: 13px; }
+#remote-config-detail { white-space: pre-wrap; }
 body:has(#workspace[aria-busy=true]) #refresh .icon { animation: spin 1.1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

@@ -12,6 +12,7 @@
   <script src="integration-ui.js" defer></script>
   <script src="special-git.js" defer></script>
   <script src="model-settings.js" defer></script>
+  <script src="remote-config.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -88,6 +89,7 @@
         <section class="metric">
           <h2><svg class="icon" aria-hidden="true"><use href="#icon-cloud"/></svg>远程同步</h2>
           <p id="sync" class="indicator" role="status">—</p><small id="sync-detail">—</small>
+          <button type="button" class="button quiet" id="open-remote-config" aria-haspopup="dialog" aria-controls="remote-config-dialog" hidden>配置远程</button>
         </section>
         <section class="metric">
           <h2><svg class="icon" aria-hidden="true"><use href="#icon-commit"/></svg>目标提交</h2>
@@ -100,6 +102,7 @@
       </div>
       <p id="banner" class="banner" role="status" hidden></p>
       <p id="init-success" class="fine init-success" role="status" hidden></p>
+      <p id="remote-config-success" class="fine init-success" role="status" hidden></p>
       <p id="special-git-sent" class="fine init-success" role="status" hidden></p>
 
       <section class="panel" aria-labelledby="workflow-title">
@@ -232,6 +235,24 @@
       </section>
     </div>
   </main>
+
+  <dialog id="remote-config-dialog" aria-labelledby="remote-config-title">
+    <form id="remote-config-form">
+      <header class="dialog-head"><h2 id="remote-config-title">配置远程</h2><button type="button" class="button quiet icon-button" aria-label="关闭" id="close-remote-config" data-close="remote-config-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+      <div class="dialog-body">
+        <p id="remote-config-repository" class="fine"></p>
+        <label>远程名称<input id="remote-config-name" required maxlength="200" value="origin" spellcheck="false"></label>
+        <label>远程仓库地址<input id="remote-config-url" required maxlength="2000" placeholder="https://github.com/user/repo.git" autocomplete="off" spellcheck="false"></label>
+        <p class="fine">粘贴已有仓库的 HTTPS 或 SSH 克隆地址。保存后就可以单独确认 Push。</p>
+        <div id="remote-config-plan" class="output" hidden>
+          <strong>将添加到本机 Git 配置</strong>
+          <p id="remote-config-detail" class="mono"></p>
+        </div>
+        <p id="remote-config-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="panel-foot"><button type="submit" class="button primary" id="remote-config-submit">预览配置</button></footer>
+    </form>
+  </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
     <header class="dialog-head"><h2 id="add-title">添加项目</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="add-dialog" id="close-add-project"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>

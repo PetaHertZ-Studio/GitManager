@@ -178,6 +178,7 @@ async function loadRepo(id, branch, switchRepo = false) {
   if (switchRepo) {
     alertLine("init-success");
     alertLine("special-git-sent");
+    alertLine("remote-config-success");
   }
   const request = ++state.revision;
   const before = state.view;
@@ -331,8 +332,9 @@ function renderIndicators(view, placeholder = "—") {
     indicator("sync", "尚无本地提交");
     if (!remote) detail.textContent = "尚未配置推送目标";
     else if (sync.sha) detail.textContent = "远程已有同名分支";
+    else if (sync.error) detail.textContent = "已配置远程，状态未知";
     $("push-hint").textContent = !remote ? "配置远程后可推送"
-      : sync.sha ? "远程已有提交，请先同步" : "可与初始 Commit 一起推送";
+      : sync.sha ? "远程已有提交，请先同步" : sync.error ? "推送前会重新检查远程" : "可与初始 Commit 一起推送";
   } else if (known) {
     const { ahead, behind } = sync;
     if (ahead) {
@@ -487,6 +489,8 @@ function updateFields() {
   activityToggle.disabled = !state.view || state.view.repository.id !== $("repository").value;
   $("open-integration").disabled = !state.view?.selected.sha || state.loadPending;
   $("open-special-git").disabled = !state.view || state.loadPending;
+  $("open-remote-config").hidden = !state.view || Boolean(state.view.remote);
+  $("open-remote-config").disabled = state.loadPending;
   $("selected-count").textContent = "已选 " + actions.length + " 项";
   $("commit-fields").hidden = !chosen("commit");
   $("agent-ignore-option").hidden = !actions.some((action) => ["commit", "push", "release"].includes(action));

@@ -182,6 +182,30 @@ class Store:
                                + repo.safe_error(exc)) from exc
         return {"repository": entry, "branch": plan["branch"]}
 
+    def preview_remote_add(self, repo_id, url, name="origin"):
+        entry = self.repository(repo_id)
+        root = repo.resolve_repo(entry)
+        name, url = name.strip(), url.strip()
+        repo.check_new_remote(root, name, url)
+        plan = {"repo_id": repo_id, "path": str(root), "common": entry["common"], "name": name, "url": url}
+        review_id = self.save_review("remote-add", plan)
+        return {"review_id": review_id, "path": plan["path"], "repository": entry["label"], "name": name, "url": url}
+
+    def add_remote(self, review_id):
+        plan = self.read_review(review_id, "remote-add")
+        entry = self.repository(plan["repo_id"])
+        root = repo.resolve_repo(entry)
+        if str(root) != plan["path"] or entry["common"] != plan["common"]:
+            raise repo.Problem("本机仓库已变化，请重新预览。")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM dashboard_review WHERE id=? AND kind='remote-add'", (review_id,)).fetchone():
+                raise repo.Problem("远程配置计划已使用，请刷新仓库。")
+            repo.check_new_remote(root, plan["name"], plan["url"])
+            repo.git(root, "remote", "add", "--", plan["name"], plan["url"])
+            db.execute("DELETE FROM dashboard_review WHERE id=? AND kind='remote-add'", (review_id,))
+        return {"name": plan["name"], "url": plan["url"]}
+
     def import_projects(self, review_id, paths, label=""):
         candidates = {item["path"]: item for item in self.read_review(review_id, "import")}
         if not paths or not all(isinstance(path, str) and path in candidates for path in paths):
@@ -764,6 +788,10 @@ TOOLS = [
          {"path": STRING, "branch": STRING}, ("path",)),
     tool("initialize_repository", "Initialize and register the exact repository selected in a reviewed local initialization plan.",
          {"review_id": STRING}, ("review_id",)),
+    tool("preview_remote_add", "Review a new HTTPS or SSH remote before changing local Git configuration.",
+         {"repo_id": STRING, "url": STRING, "name": STRING}, ("repo_id", "url")),
+    tool("add_remote", "Add the new remote to local Git configuration using its reviewed plan.",
+         {"review_id": STRING}, ("review_id",)),
     tool("import_projects", "Register only the repositories explicitly selected from an import preview.",
          {"review_id": STRING, "paths": STRINGS, "label": STRING}, ("review_id", "paths")),
     tool("review_agent_files", "Review local and outbound file metadata and bounded excerpts using a configured Codex model.",
@@ -811,6 +839,7 @@ def serve(store, agent_only):
         "pick_project_paths": project_import.pick_project_paths,
         "preview_project_import": store.preview_project_import, "import_projects": store.import_projects,
         "preview_repository_init": store.preview_repository_init, "initialize_repository": store.initialize_repository,
+        "preview_remote_add": store.preview_remote_add, "add_remote": store.add_remote,
         "review_agent_files": store.review_agent_files,
         "list_dashboard_models": model_gateway.settings_catalogue, "run_dashboard_model": model_gateway.generate_for_task,
         "git_diagnostic_context": store.git_diagnostic_context,

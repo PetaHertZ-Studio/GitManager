@@ -217,16 +217,30 @@ def write_commit(branch, planned, message):
     return actual
 
 
+def validate_remote_url(url):
+    safe = re.fullmatch(r"(?:https://[a-zA-Z0-9.-]+(?::\d+)?/[^\s?#]+|ssh://[\w.-]+@[\w.-]+(?::\d+)?/[^\s?#]+|[\w.-]+@[\w.-]+:[\w./-]+)", url)
+    if not safe and not (os.environ.get("GIT_DASHBOARD_TEST_LOCAL") == "1" and Path(url).is_absolute()):
+        raise Problem("远程地址须使用 HTTPS 或 SSH，且不能内嵌凭据。")
+    return url
+
+
 def remote_url(path, name, push=False):
     result = git(path, "remote", "get-url", *(("--push", "--all") if push else ("--all",)), name, optional=True)
     values = result.stdout.splitlines()
     if len(values) != 1 or result.returncode:
         raise Problem("远程地址缺失或存在多个地址。")
-    url = values[0]
-    safe = re.fullmatch(r"(?:https://[a-zA-Z0-9.-]+(?::\d+)?/[^\s?#]+|ssh://[\w.-]+@[\w.-]+(?::\d+)?/[^\s?#]+|[\w.-]+@[\w.-]+:[\w./-]+)", url)
-    if not safe and not (os.environ.get("GIT_DASHBOARD_TEST_LOCAL") == "1" and Path(url).is_absolute()):
-        raise Problem("远程地址须使用 HTTPS 或 SSH，且不能内嵌凭据。")
-    return url
+    return validate_remote_url(values[0])
+
+
+def check_new_remote(path, name, url):
+    if (not name or len(name) > 200 or name.startswith("-")
+            or git(path, "check-ref-format", f"refs/remotes/{name}/dashboard", optional=True).returncode):
+        raise Problem("请输入有效的远程名称，例如 origin。")
+    if name in git(path, "remote").splitlines():
+        raise Problem(f"远程 {name} 已存在，请确认原有配置或使用其他名称。")
+    if len(url) > 2000 or any(ord(char) < 32 or ord(char) == 127 for char in url):
+        raise Problem("请输入有效的 Git 远程地址。")
+    validate_remote_url(url)
 
 
 def remote_target(repo, branch):

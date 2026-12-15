@@ -134,7 +134,9 @@ class DashboardTests(unittest.TestCase):
         root, repo_id = self.fresh_repository()
         remote = self.directory / "empty.git"
         git.run([git.GIT, "init", "--bare", "--initial-branch=main", str(remote)])
-        git.git(root, "remote", "add", "origin", str(remote))
+        preview_remote = self.store.preview_remote_add(repo_id, str(remote))
+        self.assertFalse(git.git(root, "remote").strip())
+        self.store.add_remote(preview_remote["review_id"])
         (root / "README.md").write_text("Project readme\n")
         (root / "AGENTS.md").write_text("Local assistant instructions\n")
         with patch("agent_review.gateway_review", side_effect=lambda model, effort, rows: [
@@ -151,6 +153,32 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(git.git(remote, "ls-tree", "--name-only", "main").splitlines(), [".gitignore", "README.md"])
         self.assertIn("/AGENTS.md", git.git(remote, "show", "main:.gitignore"))
         self.assertTrue((root / "AGENTS.md").is_file())
+
+    def test_remote_add_only_changes_local_config_for_approved_repository(self):
+        root, repo_id = self.fresh_repository("trunk")
+        url = "git@github.com:example/demo.git"
+        preview = self.store.preview_remote_add(repo_id, url)
+        self.assertEqual(preview["name"], "origin")
+        self.assertEqual(preview["path"], str(root))
+        self.assertEqual(git.git(root, "remote").strip(), "")
+        self.assertEqual(self.store.add_remote(preview["review_id"]), {"name": "origin", "url": url})
+        self.assertEqual(git.git(root, "config", "--local", "--get", "remote.origin.url").strip(), url)
+        self.assertIsNone(self.store.inspect(repo_id, remote=False)["selected"]["sha"])
+        self.assertEqual(self.store.inspect(repo_id, remote=False)["remote"]["ref"], "refs/heads/trunk")
+        with self.assertRaisesRegex(git.Problem, "重新预览"):
+            self.store.add_remote(preview["review_id"])
+
+    def test_remote_add_rejects_credentials_and_preserves_concurrently_added_remote(self):
+        root, repo_id = self.fresh_repository()
+        with self.assertRaisesRegex(git.Problem, "不能内嵌凭据"):
+            self.store.preview_remote_add(repo_id, "https://user:token@example.invalid/repo.git")
+        with self.assertRaisesRegex(git.Problem, "有效的远程名称"):
+            self.store.preview_remote_add(repo_id, "https://example.invalid/reviewed.git", "-origin")
+        preview = self.store.preview_remote_add(repo_id, "https://example.invalid/reviewed.git")
+        git.git(root, "remote", "add", "origin", "https://example.invalid/current.git")
+        with self.assertRaisesRegex(git.Problem, "远程 origin 已存在"):
+            self.store.add_remote(preview["review_id"])
+        self.assertEqual(git.git(root, "config", "--get", "remote.origin.url").strip(), "https://example.invalid/current.git")
 
     def test_initial_plan_refuses_a_push_to_an_existing_remote_branch(self):
         root, repo_id = self.fresh_repository()
