@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Git Management</title>
+  <link rel="icon" type="image/png" sizes="256x256" href="icons/git-management.png">
+  <link rel="apple-touch-icon" href="icons/git-management.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="dashboard.js" defer></script>
+  <script src="integration-ui.js" defer></script>
+  <script src="special-git.js" defer></script>
+  <script src="model-settings.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6.3M20 5v6h-6"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="icon-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9m12-9C18 14 6 9 6 16"/></symbol>
+    <symbol id="icon-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/></symbol>
+    <symbol id="icon-cloud" viewBox="0 0 24 24"><path d="M6.5 19a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.7-1A5 5 0 0 1 18 19Z"/></symbol>
+    <symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m7.5 12 3 3 6-6"/></symbol>
+    <symbol id="icon-changed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor" stroke="none" opacity=".15"/><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1.1 6.5M3 5v5h5m4-3v5l3.5 2"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  </svg>
+  <header class="app-bar">
+    <div class="shell masthead">
+      <img class="mark" src="icons/git-management.png" width="38" height="38" alt="">
+      <h1>Git 管理</h1>
+      <p id="root-path">本机仓库</p>
+      <button id="refresh" class="button quiet" type="button" aria-label="刷新状态" title="刷新状态" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span>刷新状态</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="connection" class="connection" aria-labelledby="connection-title">
+      <svg class="connection-art" viewBox="0 0 212 122" aria-hidden="true">
+        <path fill="var(--surface)" d="M9 66C9 31 46 26 70 29c32 4 46-29 88-18 30 8 37 28 40 49 6 43-50 48-93 48S9 107 9 66"/>
+        <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 54h28m114 24h31M41 43v-9m-4 4h8m134-9v-9m-4 4h8" opacity=".55"/>
+          <rect x="53" y="21" width="106" height="73" rx="7" fill="var(--bg)"/>
+          <path d="M46 94h120v3a7 7 0 0 1-7 7H53a7 7 0 0 1-7-7z" fill="var(--tonal)"/>
+          <path d="M90 43v30m32-30c0 25-32 6-32 30" stroke-width="4"/>
+          <g fill="var(--tonal)" stroke-width="3"><circle cx="90" cy="41" r="6"/><circle cx="122" cy="41" r="6"/><circle cx="90" cy="75" r="6"/></g>
+          <circle cx="19" cy="54" r="4" fill="var(--bg)"/><circle cx="195" cy="78" r="4" fill="var(--bg)"/>
+        </g>
+      </svg>
+      <div><h2 id="connection-title">连接本机 Git</h2><p id="connection-copy" role="status">正在检查 Magpie 权限…</p></div>
+      <button id="connect" class="button primary" type="button" hidden>连接</button>
+      <button id="first-repo" class="button primary" type="button" hidden>添加仓库</button>
+    </section>
+
+    <div id="workspace" hidden>
+      <section class="toolbar" aria-label="仓库和分支">
+        <label class="picker">
+          <span>仓库</span>
+          <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+          <select id="repository"></select>
+        </label>
+        <label class="picker">
+          <span>目标分支</span>
+          <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
+          <select id="branch"></select>
+        </label>
+        <div class="toolbar-actions">
+          <button class="button" id="add-repo" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加仓库
+          </button>
+          <button class="button tonal" id="open-integration" type="button" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10m12 0v-1c0-5-12-2-12-9"/><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="19" r="2.4"/></svg>分支整合
+          </button>
+          <button class="button" id="open-special-git" aria-haspopup="dialog" aria-controls="special-git-dialog" type="button" data-comment-target disabled>特殊处理</button>
+          <button class="button quiet" id="open-model-settings" type="button">模型设置</button>
+        </div>
+      </section>
+
+      <div class="metrics" aria-label="Git 状态">
+        <section class="metric">
+          <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 14V3h8l5 5v9H8zM15 3v6h6M4 7v14h13"/></svg>工作树</h2>
+          <p id="worktree" class="indicator" role="status">—</p><small id="change-summary">—</small>
+        </section>
+        <section class="metric">
+          <h2><svg class="icon" aria-hidden="true"><use href="#icon-cloud"/></svg>远程同步</h2>
+          <p id="sync" class="indicator" role="status">—</p><small id="sync-detail">—</small>
+        </section>
+        <section class="metric">
+          <h2><svg class="icon" aria-hidden="true"><use href="#icon-commit"/></svg>目标提交</h2>
+          <p id="head" class="mono">—</p><small id="checkout">—</small>
+        </section>
+        <section class="metric">
+          <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v8l9 9 9-9-9-9H4a1 1 0 0 0-1 1Z"/><circle cx="8" cy="8" r="1.3"/></svg>当前版本</h2>
+          <p id="version" class="mono">—</p><small id="version-source">—</small>
+        </section>
+      </div>
+      <p id="banner" class="banner" role="status" hidden></p>
+      <p id="init-success" class="fine init-success" role="status" hidden></p>
+      <p id="special-git-sent" class="fine init-success" role="status" hidden></p>
+
+      <section class="panel" aria-labelledby="workflow-title">
+        <header class="panel-head"><h2 id="workflow-title">操作计划</h2><span id="selected-count" class="muted" aria-live="polite">已选 0 项</span></header>
+        <fieldset class="operations" id="operations" aria-labelledby="workflow-title" disabled>
+          <label class="operation">
+            <svg class="icon" aria-hidden="true"><use href="#icon-commit"/></svg>
+            <span><strong>Commit <span class="count" id="change-count" hidden></span></strong><small id="commit-hint">提交选定文件</small></span>
+            <input type="checkbox" name="action" value="commit">
+          </label>
+          <label class="operation">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4.5 4.5 0 0 1 0-9 6 6 0 0 1 11.4-1A5 5 0 0 1 18 17h-1M12 21V11m-4 4 4-4 4 4"/></svg>
+            <span><strong>Push <span class="count" id="push-count" hidden></span></strong><small id="push-hint">快进推送分支</small></span>
+            <input type="checkbox" name="action" value="push">
+          </label>
+          <label class="operation">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>
+            <span><strong>Build</strong><small>生成安装包</small></span>
+            <input type="checkbox" name="action" value="build">
+          </label>
+          <label class="operation">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13c1-5 6-10 13-10 0 7-5 12-10 13zM9.5 9H6l-3 4h5m7 1.5V18l-4 3v-5m-4 1c-2 0-3 1-3.5 3.5C6 20 7 19 7 17Z"/><circle cx="15.5" cy="8.5" r="1.5"/></svg>
+            <span><strong>Release</strong><small id="release-availability">保存 GitHub 草稿或公开发布</small></span>
+            <input type="checkbox" name="action" value="release">
+          </label>
+          <label class="operation">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6m-6 4h4"/></svg>
+            <span><strong>Release Notes</strong><small>只生成本地发布说明</small></span>
+            <input type="checkbox" name="action" value="notes">
+          </label>
+        </fieldset>
+        <div id="agent-ignore-option" class="fields" hidden>
+          <label class="choice-field"><input type="checkbox" id="ignore-agent-files"><span>AI 检查并忽略 Agent 文件</span></label>
+          <p class="fine">预览时让 Codex 读取候选文本并检查范围。可以逐项调整建议，再审核 .gitignore 变更。</p>
+        </div>
+        <div id="commit-fields" class="fields" hidden>
+          <label>提交标题<input id="message" maxlength="160" placeholder="留空时由 AI 生成"></label>
+          <label>提交描述<textarea id="commit-description" rows="3" maxlength="1600" placeholder="留空时由 AI 生成"></textarea></label>
+          <p class="fine">预览时，AI 根据所选文件名、变更统计和已填写的提交文案补齐空白项。</p>
+          <details id="files-details" open>
+            <summary>选择提交文件</summary>
+            <div class="file-actions">
+              <button id="select-all-files" class="button quiet" type="button" aria-controls="files">全选</button>
+              <span id="file-selection-summary" class="fine" aria-live="polite">0 / 0 项已选</span>
+            </div>
+            <p class="fine">使用所选文件当前的工作树内容，包含同一文件的未暂存改动。</p>
+            <div id="files" class="files"></div>
+          </details>
+          <fieldset class="coauthors">
+            <legend>共同作者</legend>
+            <div class="authors" id="author-options"></div>
+            <div class="author-add">
+              <label>自定义 GitHub 主页<input type="url" id="author-url" placeholder="https://github.com/username" maxlength="240" autocomplete="off" spellcheck="false"></label>
+              <button class="button" type="button" id="add-author">添加</button>
+            </div>
+            <p class="error" id="author-error" role="alert" hidden></p>
+          </fieldset>
+        </div>
+        <div id="version-fields" class="fields" hidden>
+          <div class="pair">
+            <label>版本类型<select id="channel"><option value="stable">正式版</option><option value="beta">预发布</option></select></label>
+            <label>目标版本<input id="desired-version" maxlength="48" class="mono" spellcheck="false" placeholder="0.1.19"></label>
+          </div>
+          <label id="release-mode-field" hidden>GitHub 发布方式<select id="release-mode"><option value="draft">保存为 GitHub 草稿</option><option value="publish">公开发布</option></select></label>
+          <div id="build-fields" class="pair" hidden>
+            <label>Build 号<input id="build-number" type="number" min="1" max="2147483647" step="1"></label>
+            <label id="distribution-label">产物类型<select id="distribution"><option value="local">本地验收 ZIP</option><option value="public">公开分发包</option></select></label>
+            <label id="release-distribution" hidden>产物类型<input value="公开分发包" readonly></label>
+          </div>
+          <p id="channel-note" class="fine" hidden></p>
+        </div>
+        <div id="notes-fields" class="fields" hidden>
+          <label>发布说明<textarea id="notes" rows="5" maxlength="12000" placeholder="Markdown"></textarea></label>
+          <div class="note-actions"><button class="button quiet" type="button" id="generate-notes">从分支读取草稿</button><small id="notes-source"></small></div>
+        </div>
+        <footer class="panel-foot">
+          <button type="button" class="button primary" id="preview" aria-describedby="preview-hint" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span id="preview-label">预览计划</span>
+          </button>
+          <span id="preview-hint" class="fine" role="status"></span>
+        </footer>
+      </section>
+
+      <button id="activity-toggle" type="button" popovertarget="activity-panel" aria-controls="activity-panel"
+              aria-haspopup="dialog" aria-expanded="false" aria-label="活动视图，执行记录" title="活动视图" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="5.5" cy="7" r="3"/><circle cx="5.5" cy="17" r="3"/><path d="M13 7h8m-8 10h6"/>
+        </svg>
+        <span id="activity-count" aria-hidden="true" hidden></span>
+      </button>
+      <section id="activity-panel" popover="auto" role="dialog" aria-labelledby="activity-title">
+        <header class="activity-head">
+          <h2 id="activity-title">执行记录</h2>
+          <select id="activity-filter" aria-label="筛选执行记录">
+            <option value="all">全部状态</option>
+            <option value="active">进行中</option>
+            <option value="approved">待执行</option>
+            <option value="completed">已完成</option>
+            <option value="failed">失败</option>
+            <option value="expired">已过期</option>
+          </select>
+          <button type="button" id="refresh-job" class="button quiet icon-button" aria-label="刷新执行记录" title="刷新执行记录" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>
+          </button>
+          <button type="button" class="button quiet icon-button" aria-label="关闭活动视图" title="关闭活动视图" popovertarget="activity-panel" popovertargetaction="hide">
+            <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+          </button>
+        </header>
+        <div id="activity-feed">
+          <p id="activity-error" class="error" role="alert" hidden></p>
+          <div id="job-panel" hidden>
+            <div id="handoff" class="handoff" hidden>
+              <p id="handoff-text" role="status"></p>
+              <div class="note-actions">
+                <button type="button" id="start-local" class="button primary" hidden>直接执行</button>
+                <button type="button" id="send-agent" class="button" hidden>发送给 Codex</button>
+                <button type="button" id="review-waiting" class="button" hidden>重新确认</button>
+              </div>
+            </div>
+            <div id="job-detail" class="job-detail" aria-live="polite"></div>
+          </div>
+          <ul class="jobs" id="job-list"></ul>
+          <div class="empty" id="no-jobs">
+            <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg>
+            <p id="empty-title">暂无执行记录</p>
+            <small id="empty-hint">确认计划后，可在这里查看进度和结果。</small>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="add-dialog" aria-labelledby="add-title">
+    <header class="dialog-head"><h2 id="add-title">添加项目</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="add-dialog" id="close-add-project"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="add-modes" role="group" aria-label="添加项目方式">
+      <button type="button" class="button" id="show-import" aria-pressed="true" aria-controls="add-form">导入已有仓库</button>
+      <button type="button" class="button" id="show-init" aria-pressed="false" aria-controls="repository-init-form">初始化仓库</button>
+    </div>
+    <button id="pick-project" type="button" aria-describedby="pick-help">
+      <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+      <span class="drop-copy">
+        <strong id="drop-title">拖入文件夹或文件</strong>
+        <small id="pick-help">可多选，文件按所在目录扫描</small>
+      </span>
+      <span class="browse" id="browse-label">选择文件或文件夹</span>
+    </button>
+    <p class="fine" id="pick-status" role="status" hidden></p>
+    <form id="add-form">
+      <div class="dialog-body">
+        <label>本机路径（每行一个仓库或上级目录）<textarea id="repo-path" rows="3" autocomplete="off" spellcheck="false" placeholder="输入或粘贴路径，例如 ~/Projects"></textarea></label>
+        <div class="note-actions"><button type="button" class="button" id="preview-import">扫描项目</button><button type="button" class="button quiet" id="select-import" hidden>全选可导入项目</button></div>
+        <div id="import-candidates" class="import-list"></div>
+        <label id="repo-label-field" hidden>显示名称（可选）<input id="repo-label" maxlength="80" placeholder="保留项目名称"></label>
+        <p id="import-result" class="fine" role="status"></p>
+        <p id="add-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="panel-foot"><button type="submit" class="button primary" id="save-repo" disabled>导入选中项目</button></footer>
+    </form>
+    <form id="repository-init-form" hidden>
+      <div class="dialog-body">
+        <label>本机项目目录<input id="repo-init-path" required maxlength="2000" autocomplete="off" spellcheck="false" placeholder="/Users/…/MyProject"></label>
+        <label>初始分支<input id="repo-init-branch" required maxlength="200" value="main" autocomplete="off" spellcheck="false"></label>
+        <p class="fine">在现有目录中创建 .git，并添加到看板。之后可以选择文件做首次提交。</p>
+        <div id="repo-init-plan" class="output" hidden>
+          <strong>确认初始化</strong>
+          <p id="repo-init-plan-details" class="mono"></p>
+        </div>
+        <p id="repo-init-error" class="error" role="alert" hidden></p>
+        <button type="button" class="button quiet" id="repo-init-use-import" hidden>改为导入</button>
+      </div>
+      <footer class="panel-foot"><button type="submit" class="button primary" id="repo-init-submit">预览初始化</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="special-git-dialog" aria-labelledby="special-git-title">
+    <form id="special-git-form">
+      <header class="chat-heading">
+        <div class="chat-title">
+          <h2 id="special-git-title">特殊处理</h2>
+          <button type="button" class="button quiet icon-button" id="special-git-new" title="新对话" aria-label="新对话">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14l1-4 8-8 3 3-8 8z"/></svg>
+          </button>
+          <button type="button" class="button quiet icon-button" aria-label="关闭特殊处理" data-close="special-git-dialog">
+            <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+          </button>
+        </div>
+        <div class="chat-context fine">
+          <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+          <span id="special-git-repository"></span>
+          <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
+          <span id="special-git-branch"></span>
+        </div>
+      </header>
+      <div id="special-git-thread" tabindex="0" aria-label="诊断对话" role="region">
+        <div id="special-git-intro">
+          <svg class="chat-symbol" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <path fill="var(--tonal)" d="M4 20C4 10 13 3 25 3s20 8 20 19-9 19-21 19c-3 0-6 0-9-1l-10 5 2-12c-2-4-3-7-3-13Z"/>
+            <g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+              <circle cx="18.5" cy="15" r="2.8"/><circle cx="18.5" cy="30" r="2.8"/><circle cx="31" cy="15" r="2.8"/>
+              <path d="M18.5 18v9M31 18c0 6-12.5 2-12.5 9"/>
+            </g>
+          </svg>
+          <h3>想排查什么 Git 问题？</h3>
+          <p class="fine">描述现象或粘贴报错，也可以从常见问题开始。</p>
+          <div id="special-git-suggestions" aria-label="常见问题" role="group"></div>
+        </div>
+        <div id="special-git-context-error" hidden>
+          <h3 id="special-git-stage"></h3>
+          <pre class="output" id="special-git-source"></pre>
+        </div>
+        <div id="special-git-messages" role="log" aria-label="对话消息" aria-live="polite"></div>
+        <p class="fine" id="special-git-thinking" role="status" hidden>正在诊断…</p>
+        <p id="special-git-error" class="error" role="alert" hidden></p>
+      </div>
+      <div id="special-git-preview" hidden>
+        <div class="chat-title">
+          <h3>发给 Codex 的请求</h3>
+          <button type="button" class="button quiet" id="special-git-copy">复制请求</button>
+        </div>
+        <textarea class="mono" id="special-git-prompt" aria-label="将发给 Codex 的内容" rows="5" readonly></textarea>
+        <label class="choice-field"><input type="checkbox" id="special-git-repair"><span>允许 Codex 修复相关本地文件</span></label>
+        <p id="special-git-status" class="fine" role="status"></p>
+      </div>
+      <footer class="chat-footer">
+        <p id="special-git-preset-hint" class="fine" hidden></p>
+        <div class="chat-composer">
+          <textarea id="special-git-details" aria-label="描述 Git 问题" rows="2" maxlength="1600" placeholder="输入问题，或粘贴 Git 报错…" autofocus></textarea>
+          <div class="chat-tools">
+            <select id="special-git-preset" aria-label="问题类型">
+              <option value="custom">自定义问题</option>
+              <option value="ignore">排查 .gitignore</option>
+              <option value="ds-store">.DS_Store 漏忽略</option>
+              <option value="tracking">文件漏跟踪</option>
+              <option value="tracked-ignore">已忽略的文件仍被跟踪</option>
+              <option value="panel">看板报错</option>
+            </select>
+            <button type="button" class="button primary" id="special-git-diagnose" title="使用问题描述和只读 Git 状态进行诊断，Enter 发送，Shift + Enter 换行">
+              <span id="special-git-diagnose-label">AI 诊断</span>
+              <svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="chat-actions">
+          <button type="button" class="button quiet" id="special-git-options" aria-controls="special-git-preview" aria-expanded="false">预览请求</button>
+          <button type="submit" class="button quiet" id="special-git-send">发给 Codex</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="model-settings-dialog" aria-labelledby="model-settings-title">
+    <form id="model-settings-form">
+      <header class="dialog-head"><h2 id="model-settings-title">模型设置</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="model-settings-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+      <div class="dialog-body">
+        <p id="model-settings-status" class="fine" role="status"></p>
+        <fieldset id="model-settings-fields" disabled>
+          <section>
+            <h3>常用 AI 任务</h3>
+            <div class="pair"><label>命令诊断与冲突建议<select id="model-command"></select></label><label>命令思考档位<select id="effort-command"></select></label></div>
+            <div class="pair"><label>提交标题与描述<select id="model-commit"></select></label><label>提交思考档位<select id="effort-commit"></select></label></div>
+            <p class="fine">「发给 Codex」继续用接收聊天的模型。Commit、Push 的实际执行由本机 Git 完成。</p>
+          </section>
+          <section>
+            <h3>文件复核的自动选型</h3>
+            <label>少量文件（≤24 项且 ≤64 KiB）<select id="model-files-0"></select></label>
+            <label>中等文件量（≤100 项且 ≤512 KiB）<select id="model-files-1"></select></label>
+            <label>大量文件<select id="model-files-2"></select></label>
+          </section>
+          <section>
+            <h3>按项目复杂度选择思考档位</h3>
+            <p class="fine">按整个项目的文件数、语言和项目清单判断复杂度。档位须由低到高，最低为 high。</p>
+            <div class="model-effort-grid">
+              <label>简单项目<select id="effort-files-0"></select></label>
+              <label>中等项目<select id="effort-files-1"></select></label>
+              <label>复杂项目<select id="effort-files-2"></select></label>
+            </div>
+          </section>
+        </fieldset>
+        <p id="model-settings-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="panel-foot"><button type="button" class="button quiet" id="refresh-model-catalogue">刷新模型</button><button type="button" class="button quiet" id="reset-model-settings" disabled>使用默认</button><button type="submit" class="button primary" id="save-model-settings" disabled>保存设置</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="agent-review-dialog" aria-labelledby="agent-review-title">
+    <header class="dialog-head"><h2 id="agent-review-title">审核 AI 忽略建议</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="agent-review-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="dialog-body">
+      <p id="agent-review-summary" class="fine"></p>
+      <p id="agent-review-status" role="status" class="fine"></p>
+      <div id="agent-review-files" class="import-list"></div>
+      <p id="agent-review-error" class="error" role="alert" hidden></p>
+    </div>
+    <footer class="panel-foot"><button type="button" class="button primary" id="continue-agent-review">预览规则与操作计划</button></footer>
+  </dialog>
+
+  <dialog id="integration-dialog" aria-labelledby="integration-title">
+    <header class="dialog-head"><h2 id="integration-title">分支整合</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="integration-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="dialog-body">
+      <p id="integration-target" class="fine"></p>
+      <div class="pair">
+        <label>来源位置<select id="integration-remote"></select></label>
+        <label>来源分支<select id="integration-source"></select></label>
+      </div>
+      <label>处理要求<textarea id="integration-requirements" rows="3" maxlength="2500" placeholder="例如：支付逻辑采用 main，保留目标分支的引导和测试。"></textarea></label>
+      <div class="note-actions"><button id="analyze-integration" class="button" type="button">拉取并分析</button><span class="fine" id="integration-status" role="status"></span></div>
+      <p id="integration-error" class="error" role="alert" hidden></p>
+      <section id="integration-results" hidden>
+        <div class="integration-summary"><h3>审核整合文件</h3><span id="integration-count" class="fine" role="status"></span></div>
+        <div class="note-actions"><button type="button" id="integration-ai-all" class="button">AI 处理未解决冲突</button><span class="fine">AI 会读取待处理文件的三方文本和你的要求。</span></div>
+        <pre id="integration-notices" class="output" hidden></pre>
+        <label>文件<select id="integration-path"></select></label>
+        <section id="integration-file" hidden>
+          <div class="note-actions">
+            <button type="button" id="integration-ai" class="button">AI 处理此文件</button>
+            <button type="button" id="integration-next" class="button quiet">下一个未解决冲突</button>
+          </div>
+          <div class="pair">
+            <label>查看版本<select id="integration-version"><option value="merged">Git 初步结果</option><option value="target">目标分支</option><option value="source">来源分支</option><option value="base">共同祖先</option></select></label>
+            <label>采用结果<select id="integration-choice"><option value="">保留 Git 初步结果</option><option value="target">用目标文件版本</option><option value="source">用来源文件版本</option><option value="delete">删除此文件</option><option value="text">使用编辑后的文本</option></select></label>
+          </div>
+          <pre id="integration-content" class="output"></pre>
+          <p id="integration-ai-note" class="fine" role="status"></p>
+          <label id="integration-edit-label" hidden>结果文本<textarea id="integration-edit" class="mono" rows="8" spellcheck="false"></textarea></label>
+        </section>
+        <label id="integration-destination-label">结果保存到<select id="integration-destination"><option value="review">新建本地审阅分支</option><option value="target">应用到本地目标分支</option></select></label>
+      </section>
+    </div>
+    <footer class="panel-foot"><button type="button" class="button primary" id="preview-integration" disabled>预览整合结果</button></footer>
+  </dialog>
+
+  <dialog id="plan-dialog" aria-labelledby="plan-title" data-comment-target>
+    <header class="dialog-head"><h2 id="plan-title">审核操作计划</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="plan-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div id="plan-body" class="dialog-body"></div>
+    <div id="confirmations" class="confirmations"></div>
+    <p id="review-error" class="error review-error" role="alert" hidden></p>
+    <footer class="panel-foot"><button type="button" class="button primary" id="approve" disabled>确认计划</button></footer>
+  </dialog>
+</body>
+</html>
