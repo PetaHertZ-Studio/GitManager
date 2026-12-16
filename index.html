@@ -13,6 +13,8 @@
   <script src="special-git.js" defer></script>
   <script src="model-settings.js" defer></script>
   <script src="remote-config.js" defer></script>
+  <script src="commit-prompt.js" defer></script>
+  <script src="repository-manager.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -33,6 +35,9 @@
       <img class="mark" src="icons/git-management.png" width="38" height="38" alt="">
       <h1>Git 管理</h1>
       <p id="root-path">本机仓库</p>
+      <button class="button quiet" id="open-model-settings" type="button" aria-label="模型设置" title="模型设置">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3m5 0h8M4 17h8m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg><span>模型设置</span>
+      </button>
       <button id="refresh" class="button quiet" type="button" aria-label="刷新状态" title="刷新状态" disabled>
         <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span>刷新状态</span>
       </button>
@@ -56,6 +61,7 @@
       <button id="connect" class="button primary" type="button" hidden>连接</button>
       <button id="first-repo" class="button primary" type="button" hidden>添加仓库</button>
     </section>
+    <p id="manage-repo-success" class="fine init-success" role="status" hidden></p>
 
     <div id="workspace" hidden>
       <section class="toolbar" aria-label="仓库和分支">
@@ -73,11 +79,15 @@
           <button class="button" id="add-repo" type="button">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加仓库
           </button>
+          <button class="button" id="manage-repo" type="button" aria-haspopup="dialog" aria-controls="manage-repo-dialog">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 4 4 4m-12 8 4-1L21 6a2.8 2.8 0 0 0-4-4L8 11Z"/></svg>管理仓库
+          </button>
           <button class="button tonal" id="open-integration" type="button" disabled>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10m12 0v-1c0-5-12-2-12-9"/><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="19" r="2.4"/></svg>分支整合
           </button>
-          <button class="button" id="open-special-git" aria-haspopup="dialog" aria-controls="special-git-dialog" type="button" data-comment-target disabled>特殊处理</button>
-          <button class="button quiet" id="open-model-settings" type="button">模型设置</button>
+          <button class="button" id="open-special-git" aria-haspopup="dialog" aria-controls="special-git-dialog" type="button" data-comment-target disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="m7 8 3 3-3 3m6-1h4"/></svg>特殊处理
+          </button>
         </div>
       </section>
 
@@ -106,85 +116,142 @@
       <p id="special-git-sent" class="fine init-success" role="status" hidden></p>
 
       <section class="panel" aria-labelledby="workflow-title">
-        <header class="panel-head"><h2 id="workflow-title">操作计划</h2><span id="selected-count" class="muted" aria-live="polite">已选 0 项</span></header>
-        <fieldset class="operations" id="operations" aria-labelledby="workflow-title" disabled>
-          <label class="operation">
-            <svg class="icon" aria-hidden="true"><use href="#icon-commit"/></svg>
-            <span><strong>Commit <span class="count" id="change-count" hidden></span></strong><small id="commit-hint">提交选定文件</small></span>
-            <input type="checkbox" name="action" value="commit">
-          </label>
-          <label class="operation">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4.5 4.5 0 0 1 0-9 6 6 0 0 1 11.4-1A5 5 0 0 1 18 17h-1M12 21V11m-4 4 4-4 4 4"/></svg>
-            <span><strong>Push <span class="count" id="push-count" hidden></span></strong><small id="push-hint">快进推送分支</small></span>
-            <input type="checkbox" name="action" value="push">
-          </label>
-          <label class="operation">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>
-            <span><strong>Build</strong><small>生成安装包</small></span>
-            <input type="checkbox" name="action" value="build">
-          </label>
-          <label class="operation">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13c1-5 6-10 13-10 0 7-5 12-10 13zM9.5 9H6l-3 4h5m7 1.5V18l-4 3v-5m-4 1c-2 0-3 1-3.5 3.5C6 20 7 19 7 17Z"/><circle cx="15.5" cy="8.5" r="1.5"/></svg>
-            <span><strong>Release</strong><small id="release-availability">保存 GitHub 草稿或公开发布</small></span>
-            <input type="checkbox" name="action" value="release">
-          </label>
-          <label class="operation">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6m-6 4h4"/></svg>
-            <span><strong>Release Notes</strong><small>只生成本地发布说明</small></span>
-            <input type="checkbox" name="action" value="notes">
-          </label>
-        </fieldset>
-        <div id="agent-ignore-option" class="fields" hidden>
-          <label class="choice-field"><input type="checkbox" id="ignore-agent-files"><span>AI 检查并忽略 Agent 文件</span></label>
-          <p class="fine">预览时让 Codex 读取候选文本并检查范围。可以逐项调整建议，再审核 .gitignore 变更。</p>
-        </div>
-        <div id="commit-fields" class="fields" hidden>
-          <label>提交标题<input id="message" maxlength="160" placeholder="留空时由 AI 生成"></label>
-          <label>提交描述<textarea id="commit-description" rows="3" maxlength="1600" placeholder="留空时由 AI 生成"></textarea></label>
-          <p class="fine">预览时，AI 根据所选文件名、变更统计和已填写的提交文案补齐空白项。</p>
-          <details id="files-details" open>
-            <summary>选择提交文件</summary>
-            <div class="file-actions">
-              <button id="select-all-files" class="button quiet" type="button" aria-controls="files">全选</button>
-              <span id="file-selection-summary" class="fine" aria-live="polite">0 / 0 项已选</span>
-            </div>
-            <p class="fine">使用所选文件当前的工作树内容，包含同一文件的未暂存改动。</p>
-            <div id="files" class="files"></div>
-          </details>
-          <fieldset class="coauthors">
-            <legend>共同作者</legend>
-            <div class="authors" id="author-options"></div>
-            <div class="author-add">
-              <label>自定义 GitHub 主页<input type="url" id="author-url" placeholder="https://github.com/username" maxlength="240" autocomplete="off" spellcheck="false"></label>
-              <button class="button" type="button" id="add-author">添加</button>
-            </div>
-            <p class="error" id="author-error" role="alert" hidden></p>
+        <div class="plan-sidebar">
+          <header class="panel-head"><h2 id="workflow-title">操作计划</h2><span id="selected-count" class="muted" aria-live="polite">已选 0 项</span></header>
+          <fieldset class="operations" id="operations" aria-labelledby="workflow-title" disabled>
+            <label class="operation">
+              <svg class="icon" aria-hidden="true"><use href="#icon-commit"/></svg>
+              <span><strong>Commit <span class="count" id="change-count" hidden></span></strong><small id="commit-hint">提交选定文件</small></span>
+              <input type="checkbox" name="action" value="commit">
+            </label>
+            <label class="operation">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4.5 4.5 0 0 1 0-9 6 6 0 0 1 11.4-1A5 5 0 0 1 18 17h-1M12 21V11m-4 4 4-4 4 4"/></svg>
+              <span><strong>Push <span class="count" id="push-count" hidden></span></strong><small id="push-hint">快进推送分支</small></span>
+              <input type="checkbox" name="action" value="push">
+            </label>
+            <label class="operation">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>
+              <span><strong>Build</strong><small>生成安装包</small></span>
+              <input type="checkbox" name="action" value="build">
+            </label>
+            <label class="operation">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13c1-5 6-10 13-10 0 7-5 12-10 13zM9.5 9H6l-3 4h5m7 1.5V18l-4 3v-5m-4 1c-2 0-3 1-3.5 3.5C6 20 7 19 7 17Z"/><circle cx="15.5" cy="8.5" r="1.5"/></svg>
+              <span><strong>Release</strong><small id="release-availability">保存 GitHub 草稿或公开发布</small></span>
+              <input type="checkbox" name="action" value="release">
+            </label>
+            <label class="operation">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6m-6 4h4"/></svg>
+              <span><strong>Release Notes</strong><small>只生成本地发布说明</small></span>
+              <input type="checkbox" name="action" value="notes">
+            </label>
           </fieldset>
-        </div>
-        <div id="version-fields" class="fields" hidden>
-          <div class="pair">
-            <label>版本类型<select id="channel"><option value="stable">正式版</option><option value="beta">预发布</option></select></label>
-            <label>目标版本<input id="desired-version" maxlength="48" class="mono" spellcheck="false" placeholder="0.1.19"></label>
+          <div id="agent-ignore-option" hidden>
+            <label class="choice-field"><input type="checkbox" id="ignore-agent-files"><span>AI 检查并忽略 Agent 文件</span></label>
+            <p class="fine">预览时由 Codex 读取候选文本，你可以逐项审核忽略建议和 .gitignore 变更。</p>
           </div>
-          <label id="release-mode-field" hidden>GitHub 发布方式<select id="release-mode"><option value="draft">保存为 GitHub 草稿</option><option value="publish">公开发布</option></select></label>
-          <div id="build-fields" class="pair" hidden>
-            <label>Build 号<input id="build-number" type="number" min="1" max="2147483647" step="1"></label>
-            <label id="distribution-label">产物类型<select id="distribution"><option value="local">本地验收 ZIP</option><option value="public">公开分发包</option></select></label>
-            <label id="release-distribution" hidden>产物类型<input value="公开分发包" readonly></label>
-          </div>
-          <p id="channel-note" class="fine" hidden></p>
+          <footer class="panel-foot">
+            <button type="button" class="button primary" id="preview" aria-describedby="preview-hint" disabled>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span id="preview-label">预览计划</span>
+            </button>
+            <span id="preview-hint" class="fine" role="status"></span>
+          </footer>
         </div>
-        <div id="notes-fields" class="fields" hidden>
-          <label>发布说明<textarea id="notes" rows="5" maxlength="12000" placeholder="Markdown"></textarea></label>
-          <div class="note-actions"><button class="button quiet" type="button" id="generate-notes">从分支读取草稿</button><small id="notes-source"></small></div>
+
+        <div class="plan-content">
+          <section id="files-details" aria-labelledby="files-title" hidden>
+            <header class="panel-head">
+              <h2 id="files-title">文件变更</h2>
+              <button id="choose-files" class="button quiet" type="button">选择提交文件</button>
+              <div class="file-actions" id="file-actions" hidden>
+                <span id="file-selection-summary" class="fine" aria-live="polite"></span>
+                <button id="select-all-files" class="button quiet" type="button" aria-controls="files">全选</button>
+              </div>
+            </header>
+            <div id="file-browser">
+              <label class="file-search">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+                <input type="search" id="file-filter" aria-label="筛选文件路径" placeholder="筛选文件路径" aria-controls="files" autocomplete="off" spellcheck="false">
+                <span id="file-matches" class="fine" aria-live="polite"></span>
+              </label>
+              <div class="file-columns" aria-hidden="true"><span>文件路径</span><span>暂存区</span><span>工作区</span></div>
+              <fieldset id="files" class="files" aria-labelledby="files-title" disabled></fieldset>
+              <p id="no-file-match" class="fine" role="status" hidden>没有匹配的文件</p>
+              <button id="show-all-files" class="button quiet" type="button" hidden></button>
+              <p id="file-warning" class="fine" hidden>按工作树中的完整文件提交，包含同一文件的未暂存改动。</p>
+            </div>
+            <div id="worktree-empty" hidden>
+              <svg viewBox="0 0 148 54" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M5 37h138" opacity=".45"/>
+                <path d="M28 37c19 0 14-24 32-24h20c18 0 16 24 35 24"/>
+                <g fill="var(--bg)"><circle cx="28" cy="37" r="5"/><circle cx="70" cy="13" r="5"/><circle cx="70" cy="37" r="5"/><circle cx="115" cy="37" r="8"/></g>
+                <path d="m112 37 2 2 4-4"/>
+              </svg>
+              <h3 id="worktree-empty-title"></h3>
+              <p id="worktree-empty-hint" class="fine"></p>
+            </div>
+          </section>
+
+          <section id="branch-overview" aria-labelledby="branches-title" hidden>
+            <header class="panel-head">
+              <h2 id="branches-title">本地分支</h2>
+              <span class="fine">点击切换目标，不检出分支</span>
+            </header>
+            <div id="branch-list"></div>
+            <template id="branch-item">
+              <button class="branch-item" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
+                <span class="branch-name"></span>
+                <small class="branch-state"></small>
+                <small class="branch-detail"></small>
+              </button>
+            </template>
+          </section>
+
+          <section id="commit-fields" class="fields" aria-labelledby="commit-title" hidden>
+            <header class="panel-head">
+              <h2 id="commit-title">提交信息</h2>
+              <button type="button" class="button quiet" id="open-commit-prompt" aria-haspopup="dialog" aria-controls="commit-prompt-dialog">文案提示词</button>
+            </header>
+            <label>提交标题<input id="message" maxlength="160" placeholder="留空时由 AI 生成"></label>
+            <label>提交描述<textarea id="commit-description" rows="3" maxlength="1600" placeholder="留空时由 AI 生成"></textarea></label>
+            <small id="commit-prompt-summary" class="fine">留空时由 AI 补齐文案</small>
+            <div>
+              <label class="choice-field"><input type="checkbox" id="skip-commit-tests" aria-describedby="skip-commit-tests-help"><span>跳过测试，直接提交</span></label>
+              <p id="skip-commit-tests-help" class="fine">确认后在本机执行已勾选的操作。打包流程和远程 CI 照常运行。</p>
+            </div>
+            <fieldset class="coauthors">
+              <legend>共同作者</legend>
+              <div class="authors" id="author-options"></div>
+              <div class="author-add">
+                <input type="url" id="author-url" aria-label="自定义 GitHub 主页" placeholder="共同作者的 GitHub 主页链接" maxlength="240" autocomplete="off" spellcheck="false">
+                <button class="button" type="button" id="add-author">添加</button>
+              </div>
+              <p class="error" id="author-error" role="alert" hidden></p>
+            </fieldset>
+          </section>
+
+          <section id="version-fields" aria-labelledby="release-title" hidden>
+            <header class="panel-head"><h2 id="release-title">版本与发布</h2></header>
+            <div class="version-controls fields">
+              <div class="pair">
+                <label>版本类型<select id="channel"><option value="stable">正式版</option><option value="beta">预发布</option></select></label>
+                <label>目标版本<input id="desired-version" maxlength="48" class="mono" spellcheck="false" placeholder="0.1.19"></label>
+              </div>
+              <label id="release-mode-field" hidden>GitHub 发布方式<select id="release-mode"><option value="draft">保存为 GitHub 草稿</option><option value="publish">公开发布</option></select></label>
+              <div id="build-fields" class="pair" hidden>
+                <label>Build 号<input id="build-number" type="number" min="1" max="2147483647" step="1"></label>
+                <label id="distribution-label">产物类型<select id="distribution"><option value="local">本地验收 ZIP</option><option value="public">公开分发包</option></select></label>
+                <label id="release-distribution" hidden>产物类型<input value="公开分发包" readonly></label>
+              </div>
+              <p id="channel-note" class="fine" hidden></p>
+            </div>
+            <div id="notes-fields" class="fields" hidden>
+              <label>发布说明<textarea id="notes" rows="5" maxlength="12000" placeholder="Markdown"></textarea></label>
+              <div class="note-actions"><button class="button quiet" type="button" id="generate-notes">从分支读取草稿</button><small id="notes-source"></small></div>
+            </div>
+          </section>
         </div>
-        <footer class="panel-foot">
-          <button type="button" class="button primary" id="preview" aria-describedby="preview-hint" disabled>
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-            <span id="preview-label">预览计划</span>
-          </button>
-          <span id="preview-hint" class="fine" role="status"></span>
-        </footer>
       </section>
 
       <button id="activity-toggle" type="button" popovertarget="activity-panel" aria-controls="activity-panel"
@@ -235,6 +302,57 @@
       </section>
     </div>
   </main>
+
+  <dialog id="manage-repo-dialog" aria-labelledby="manage-repo-title">
+    <header class="dialog-head"><h2 id="manage-repo-title">管理仓库</h2><button id="manage-repo-close" type="button" class="button quiet icon-button" aria-label="关闭" data-close="manage-repo-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="dialog-body">
+      <p id="manage-repo-path" class="fine mono"></p>
+      <div id="manage-repo-options">
+        <form id="manage-repo-rename" class="repo-rename">
+          <label>显示名称<input id="manage-repo-name" maxlength="80" required></label>
+          <button id="manage-repo-save" class="button primary" type="submit">保存名称</button>
+        </form>
+        <section class="repo-removal" aria-label="移除仓库">
+          <div>
+            <button class="button" id="unregister-repo" type="button">仅从面板移除</button>
+            <p class="fine">保留本机 Git、项目文件和远程仓库，可随时重新导入。</p>
+          </div>
+          <div>
+            <button class="button repo-danger" id="remove-repo-git" type="button">移除本机 Git</button>
+            <p class="fine">将 .git 移到本机恢复目录，并从面板移除。项目文件和远程仓库保留。</p>
+          </div>
+        </section>
+      </div>
+      <form id="manage-repo-review" class="repo-review" hidden>
+        <h3 id="manage-repo-review-title"></h3>
+        <p id="manage-repo-impact" class="fine"></p>
+        <p id="manage-repo-recovery" class="fine mono"></p>
+        <label id="manage-repo-confirm-label"><span id="manage-repo-confirm-hint"></span><input id="manage-repo-confirm" autocomplete="off" spellcheck="false"></label>
+        <div class="note-actions">
+          <button class="button" id="manage-repo-back" type="button">返回</button>
+          <button class="button repo-danger" id="manage-repo-apply" type="submit">确认移除</button>
+        </div>
+      </form>
+      <p id="manage-repo-error" class="error" role="alert" hidden></p>
+    </div>
+  </dialog>
+
+  <dialog id="commit-prompt-dialog" aria-labelledby="commit-prompt-title">
+    <form id="commit-prompt-form">
+      <header class="dialog-head"><h2 id="commit-prompt-title">提交文案提示词</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="commit-prompt-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+      <div class="dialog-body">
+        <label>通用写法<textarea id="commit-prompt-custom" rows="4" maxlength="2000" placeholder="例如：用一句话说清改了什么。正文只写原因，省略套话。"></textarea></label>
+        <p id="commit-prompt-repo" class="fine"></p>
+        <label>项目规范文件<input id="commit-prompt-path" list="commit-prompt-suggestions" maxlength="1000" placeholder="例如 .github/prompts/commit.prompt.md" autocomplete="off" spellcheck="false"></label>
+        <datalist id="commit-prompt-suggestions"></datalist>
+        <p class="fine">填项目内的相对路径。生成文案时会把当前分支上的最新文件内容交给文案模型，项目规范优先。</p>
+        <div class="note-actions"><button type="button" class="button quiet" id="commit-prompt-read">查看文件</button><span id="commit-prompt-status" class="fine" role="status"></span></div>
+        <pre id="commit-prompt-file" class="output" hidden></pre>
+        <p id="commit-prompt-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="panel-foot"><button type="submit" class="button primary" id="commit-prompt-save">保存提示词</button></footer>
+    </form>
+  </dialog>
 
   <dialog id="remote-config-dialog" aria-labelledby="remote-config-title">
     <form id="remote-config-form">
@@ -354,20 +472,26 @@
           <pre class="output" id="special-git-source"></pre>
         </div>
         <div id="special-git-messages" role="log" aria-label="对话消息" aria-live="polite"></div>
-        <p class="fine" id="special-git-thinking" role="status" hidden>正在诊断…</p>
+        <p class="fine" id="special-git-thinking" role="status" hidden>
+          <span class="chat-pulse" aria-hidden="true"><i></i><i></i><i></i></span>正在诊断…
+        </p>
         <p id="special-git-error" class="error" role="alert" hidden></p>
       </div>
-      <div id="special-git-preview" hidden>
-        <div class="chat-title">
-          <h3>发给 Codex 的请求</h3>
-          <button type="button" class="button quiet" id="special-git-copy">复制请求</button>
+      <div class="chat-fold" id="special-git-preview" inert>
+        <div class="chat-preview">
+          <div class="chat-title">
+            <h3>发给 Codex 的请求</h3>
+            <button type="button" class="button quiet" id="special-git-copy">复制请求</button>
+          </div>
+          <textarea class="mono" id="special-git-prompt" aria-label="将发给 Codex 的内容" rows="5" readonly></textarea>
+          <label class="choice-field"><input type="checkbox" id="special-git-repair"><span>允许 Codex 修复相关本地文件</span></label>
+          <p id="special-git-status" class="fine" role="status"></p>
         </div>
-        <textarea class="mono" id="special-git-prompt" aria-label="将发给 Codex 的内容" rows="5" readonly></textarea>
-        <label class="choice-field"><input type="checkbox" id="special-git-repair"><span>允许 Codex 修复相关本地文件</span></label>
-        <p id="special-git-status" class="fine" role="status"></p>
       </div>
       <footer class="chat-footer">
-        <p id="special-git-preset-hint" class="fine" hidden></p>
+        <div class="chat-fold" inert>
+          <p id="special-git-preset-hint" class="fine"></p>
+        </div>
         <div class="chat-composer">
           <textarea id="special-git-details" aria-label="描述 Git 问题" rows="2" maxlength="1600" placeholder="输入问题，或粘贴 Git 报错…" autofocus></textarea>
           <div class="chat-tools">

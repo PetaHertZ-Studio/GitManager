@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import hashlib
 import hmac
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +20,7 @@ import uuid
 
 import agent_review
 import commit_metadata
+import commit_prompt
 import delivery
 import github_remote
 import integration
@@ -74,6 +77,8 @@ class Store:
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.path = self.dir / "dashboard.sqlite3"
+        self.sync_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="remote-sync")
+        self.sync_checks = {}
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -137,6 +142,105 @@ class Store:
         with self.connect() as db:
             items = db.execute("SELECT data FROM repository ORDER BY id != 'whiskymac', rowid").fetchall()
         return {"repositories": [decode(r["data"]) for r in items]}
+
+    def rename_repository(self, repo_id, label):
+        label = label.strip()
+        if not label or len(label) > 80 or any(ord(char) < 32 for char in label):
+            raise repo.Problem("请输入仓库显示名称，最多 80 个字符。")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            entry = self.repository(repo_id, db)
+            entry["label"] = label
+            db.execute("UPDATE repository SET data=? WHERE id=?", (encode(entry), repo_id))
+        return {"repository": entry}
+
+    def assert_repository_idle(self, db, repo_id):
+        if db.execute("SELECT 1 FROM job WHERE repo_id=? AND status IN ('queued','running')", (repo_id,)).fetchone():
+            raise repo.Problem("此仓库还有正在执行的任务，请在任务结束后移除。")
+
+    def preview_repository_removal(self, repo_id, mode):
+        if mode not in ("unregister", "remove_git"):
+            raise repo.Problem("请选择有效的移除方式。")
+        with self.connect() as db:
+            entry = self.repository(repo_id, db)
+            self.assert_repository_idle(db, repo_id)
+        plan = {"repository": entry, "mode": mode}
+        if mode == "remove_git":
+            plan["git"] = repo.git_removal_snapshot(entry)
+            if plan["git"]["metadata"][0] != self.dir.stat().st_dev:
+                raise repo.Problem("Git 元数据和恢复目录位于不同磁盘，无法安全移动。可以仅从面板移除。")
+        review_id = self.save_review("repository-removal", plan)
+        return {"review_id": review_id, "repository": entry, "mode": mode,
+                "recovery_path": str(self.git_recovery_path(review_id)) if "git" in plan else None}
+
+    def git_recovery_path(self, review_id):
+        return self.dir / "removed-git" / review_id / "git-metadata"
+
+    def archive_git_metadata(self, entry, snapshot, recovery):
+        root = Path(entry["path"])
+        if recovery.is_dir() and not os.path.lexists(root / ".git"):
+            saved, folder = recovery.lstat(), root.lstat()
+            if ([saved.st_dev, saved.st_ino] == snapshot["metadata"] and stat.S_ISDIR(saved.st_mode)
+                    and [folder.st_dev, folder.st_ino] == snapshot["root"]):
+                return
+        if repo.git_removal_snapshot(entry) != snapshot:
+            raise repo.Problem("Git 元数据已变化，请重新预览。")
+        recovery.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        with ExitStack() as handles:
+            source = os.open(root, flags)
+            handles.callback(os.close, source)
+            target = os.open(recovery.parent, flags)
+            handles.callback(os.close, target)
+            folder = os.fstat(source)
+            metadata = os.stat(".git", dir_fd=source, follow_symlinks=False)
+            if ([folder.st_dev, folder.st_ino] != snapshot["root"] or
+                    [metadata.st_dev, metadata.st_ino] != snapshot["metadata"] or not stat.S_ISDIR(metadata.st_mode)):
+                raise repo.Problem("Git 元数据或项目路径已变化，请重新预览。")
+            if os.path.lexists(recovery):
+                raise repo.Problem("恢复目录已被占用，请重新预览。")
+            os.rename(".git", recovery.name, src_dir_fd=source, dst_dir_fd=target)
+
+    def remove_repository(self, review_id, confirmation=""):
+        recovery = original = None
+        try:
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT kind,created,data FROM dashboard_review WHERE id=?", (review_id,)).fetchone()
+                if not row or row["kind"] not in ("repository-removal", "repository-removed"):
+                    raise repo.Problem("移除计划已过期，请重新预览。")
+                if row["kind"] == "repository-removed":
+                    return decode(row["data"])
+                if time.time() - row["created"] >= 3600:
+                    raise repo.Problem("移除计划已过期，请重新预览。")
+                plan = decode(row["data"])
+                entry = plan["repository"]
+                repo_id = entry["id"]
+                if self.repository(repo_id, db) != entry:
+                    raise repo.Problem("仓库登记已修改，请重新预览。")
+                self.assert_repository_idle(db, repo_id)
+                if "git" in plan:
+                    if confirmation != entry["label"]:
+                        raise repo.Problem("请输入预览中的完整仓库名称以确认移除本机 Git。")
+                    target = self.git_recovery_path(review_id)
+                    self.archive_git_metadata(entry, plan["git"], target)
+                    recovery, original = target, Path(entry["path"]) / ".git"
+                db.execute("DELETE FROM repository WHERE id=?", (repo_id,))
+                db.execute("DELETE FROM job WHERE repo_id=? AND status='prepared'", (repo_id,))
+                db.execute("UPDATE job SET status='failed',ended=?,ticket_hash=NULL,error=? WHERE repo_id=? AND status='approved'",
+                           (time.time(), "仓库已从面板移除，确认凭据已失效。", repo_id))
+                result = {"repository": entry, "mode": plan["mode"], "recovery_path": str(recovery) if recovery else None}
+                db.execute("UPDATE dashboard_review SET kind='repository-removed',data=? WHERE id=?", (encode(result), review_id))
+            return result
+        except (OSError, sqlite3.Error) as exc:
+            if recovery is not None:
+                try:
+                    if os.path.lexists(original):
+                        raise OSError("Git directory already exists")
+                    recovery.rename(original)
+                except OSError as restore_error:
+                    raise repo.Problem(f"登记未能更新。Git 元数据已保存在 {recovery}。") from restore_error
+            raise repo.Problem("无法移除仓库。" + repo.safe_error(exc)) from exc
 
     def save_review(self, kind, data):
         review_id = ident()
@@ -261,9 +365,11 @@ class Store:
                 results.append({"path": path, "status": "failed", "error": repo.safe_error(exc)})
         return {"results": results}
 
-    def repository(self, repo_id):
-        with self.connect() as db:
-            row = db.execute("SELECT data FROM repository WHERE id=?", (repo_id,)).fetchone()
+    def repository(self, repo_id, db=None):
+        if db is None:
+            with self.connect() as connection:
+                return self.repository(repo_id, connection)
+        row = db.execute("SELECT data FROM repository WHERE id=?", (repo_id,)).fetchone()
         if not row:
             raise repo.Problem("仓库未登记。")
         return decode(row["data"])
@@ -294,6 +400,7 @@ class Store:
             "ended": row["ended"], "error": row["error"], "steps": decode(row["steps"]),
             "repo_id": row["repo_id"], "branch": plan["branch"]["name"],
             "actions": plan["actions"], "version": plan.get("version"),
+            "skip_commit_tests": plan.get("commit", {}).get("skip_tests", False),
         }
         if approval_expired(row):
             item.update(status="expired", error="这份计划的确认已过期。请重新预览并确认。")
@@ -331,10 +438,49 @@ class Store:
                               (repo_id,)).fetchall()
         return {"jobs": [self.describe_job(r, events=False) for r in rows]}
 
-    def inspect(self, repo_id, branch="", remote=True):
+    def last_remote_observation(self, target):
+        with self.connect() as db:
+            observed = db.execute("SELECT at FROM remote_observation WHERE url=? AND ref=?",
+                                  (target["url"], target["ref"])).fetchone()
+        return {"last_success": observed["at"]} if observed else {}
+
+    def inspect_remote(self, root, sha, target):
+        try:
+            refs = repo.remote_refs(root, target["url"], target["ref"])
+            now = time.time()
+            sync = repo.compare(root, sha, refs.get(target["ref"]))
+            with self.connect() as db:
+                db.execute("INSERT OR REPLACE INTO remote_observation VALUES(?,?,?)", (target["url"], target["ref"], now))
+            return {**sync, "checked_at": now, "last_success": now}
+        except repo.Problem as exc:
+            return {"status": "unknown", "checked_at": time.time(), "error": repo.safe_error(exc),
+                    **self.last_remote_observation(target)}
+
+    def start_remote_check(self, root, sha, target):
+        now = time.monotonic()
+        key = (root, sha, target["url"], target["ref"])
+        for request_id, (old_key, started, future) in list(self.sync_checks.items()):
+            if future.done() and now - started >= 60:
+                del self.sync_checks[request_id]
+            elif old_key == key and (not future.done() or now - started < 15):
+                return request_id
+        if sum(not job[2].done() for job in self.sync_checks.values()) >= 4:
+            return None
+        request_id = ident()
+        self.sync_checks[request_id] = (key, now, self.sync_workers.submit(self.inspect_remote, root, sha, target))
+        return request_id
+
+    def repository_sync(self, sync_id):
+        check = self.sync_checks.get(sync_id)
+        if not check:
+            raise repo.Problem("远程检查已过期，请刷新状态。")
+        future = check[2]
+        return {"sync": future.result() if future.done() else None}
+
+    def inspect(self, repo_id, branch="", remote=True, background_sync=False):
         entry = self.repository(repo_id)
         root = repo.resolve_repo(entry)
-        choices = repo.branches(entry)
+        choices = repo.branches(entry, root=root)
         current = repo.active_branch(root)
         selected = next((b for b in choices if b["name"] == (branch or current)), choices[0] if choices else None)
         if not selected:
@@ -357,24 +503,24 @@ class Store:
                 pass
         sync = {"status": "unknown", "checked_at": time.time()}
         target = None
+        sync_id = None
         try:
-            target = repo.remote_target(entry, selected)
-            if remote:
-                refs = repo.remote_refs(root, target["url"], target["ref"])
-                now = time.time()
-                sync.update(repo.compare(root, selected["sha"], refs.get(target["ref"])), last_success=now)
-                with self.connect() as db:
-                    db.execute("INSERT OR REPLACE INTO remote_observation VALUES(?,?,?)", (target["url"], target["ref"], now))
+            target = repo.remote_target(entry, selected, root=root)
+            if background_sync:
+                sync_id = self.start_remote_check(root, selected["sha"], target)
+                sync.update(self.last_remote_observation(target))
+                if sync_id:
+                    sync["status"] = "checking"
+                else:
+                    sync["error"] = "远程检查正在排队，请稍后刷新。"
+            elif remote:
+                sync = self.inspect_remote(root, selected["sha"], target)
             else:
                 sync["error"] = "未检查远程"
         except repo.Problem as exc:
             sync["error"] = repo.safe_error(exc)
             if target:
-                with self.connect() as db:
-                    observed = db.execute("SELECT at FROM remote_observation WHERE url=? AND ref=?",
-                                          (target["url"], target["ref"])).fetchone()
-                if observed:
-                    sync["last_success"] = observed["at"]
+                sync.update(self.last_remote_observation(target))
         github = repo.github_slug(target["url"]) if target else None
         release_reason = ("请先完成初始提交。" if not selected["sha"] else
                           "此分支需要可用的 GitHub 远程。" if not github else
@@ -383,7 +529,7 @@ class Store:
         return {"repository": entry, "branches": choices, "selected": selected, "current_branch": current,
                 "changes": changes, "version": version, "version_source": source, "packages": delivery.versions(entry),
                 "coauthor_presets": commit_metadata.presets(),
-                "remote": target, "sync": sync,
+                "remote": target, "sync": sync, "sync_id": sync_id,
                 "can_build": entry["profile"] == "whiskymac" and bool(target_path and selected["sha"]) and selected["name"] in ("main", "Beta"),
                 "can_release": not release_reason, "release_reason": release_reason, "github_repository": github}
 
@@ -467,6 +613,16 @@ class Store:
                                 "content": content if content != existing else None}
         return excluded
 
+    def commit_prompt_context(self, repo_id, branch, path=""):
+        entry = self.repository(repo_id)
+        selected = repo.select_branch(entry, branch)
+        if not selected["path"]:
+            raise repo.Problem("请先检出要读取规范的分支。")
+        root = Path(selected["path"])
+        if path:
+            return {"path": path, "text": commit_prompt.read(root, path)}
+        return {"files": commit_prompt.candidates(root)}
+
     def describe_commit_selection(self, repo_id, branch, files, ignore_review=""):
         entry = self.repository(repo_id)
         item = repo.select_branch(entry, branch)
@@ -488,9 +644,11 @@ class Store:
 
     def prepare(self, repo_id, branch, actions, files=None, message="", channel="stable", version="", build_number=0,
                 distribution=False, notes="", description=None, coauthors=None, commit_context="", release_mode="publish",
-                ignore_review="", ignored_paths=None):
+                ignore_review="", ignored_paths=None, skip_commit_tests=False):
         if not isinstance(actions, list) or not actions or any(a not in ACTIONS for a in actions) or len(actions) != len(set(actions)):
             raise repo.Problem("请选择至少一项操作。")
+        if skip_commit_tests and "commit" not in actions:
+            raise repo.Problem("跳过提交测试须同时选择 Commit。")
         if channel not in ("stable", "beta") or release_mode not in ("draft", "publish") or not isinstance(notes, str) or len(notes) > 12000:
             raise repo.Problem("发布类型或发布说明无效。")
         actions = [a for a in ACTIONS if a in actions]
@@ -524,6 +682,8 @@ class Store:
             if commit_context and commit_context != repo.fingerprint([item["sha"], snapshot["digest"]]):
                 raise repo.Problem("生成文案期间选定改动或暂存区已变化，请重新预览。")
             plan["commit"] = {"snapshot": snapshot, "message": commit_metadata.format_message(message, description, coauthors)}
+            if skip_commit_tests:
+                plan["commit"]["skip_tests"] = True
             if ignore:
                 ignore["commit_rules"] = add_rule_file
         if "notes" in actions:
@@ -599,6 +759,8 @@ class Store:
         checksum = repo.fingerprint(plan)
         steps = [{"action": action, "status": "pending"} for action in plan["actions"]]
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.repository(plan["repo_id"], db)
             db.execute("INSERT INTO job(id,repo_id,plan,status,created,digest,steps) VALUES(?,?,?,'prepared',?,?,?)",
                        (job_id, plan["repo_id"], encode(plan), time.time(), checksum, encode(steps)))
             db.execute("DELETE FROM job WHERE status='prepared' AND created < ?", (time.time() - 86400,))
@@ -729,6 +891,8 @@ class Store:
                 self.steps(job_id, steps)
                 note(f"开始 {action}")
                 if action == "commit":
+                    if plan["commit"].get("skip_tests"):
+                        note("本机直接提交，跳过额外的本地测试。")
                     snapshot = plan["commit"]["snapshot"]
                     if ignore and ignore["commit_rules"]:
                         prior = {name: (status, contents) for name, status, contents in snapshot["files"]} if snapshot else {}
@@ -810,12 +974,20 @@ STRINGS = schema("array", items=STRING)
 def tool(name, description, props, required=(), read=False):
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": props, "required": list(required), "additionalProperties": False},
-            "annotations": {"readOnlyHint": read, "idempotentHint": read or name == "start_job", "openWorldHint": name not in ("list_repositories", "list_jobs", "get_job", "pick_project_paths")}}
+            "annotations": {"readOnlyHint": read, "idempotentHint": read or name in ("start_job", "remove_repository"),
+                            "openWorldHint": name not in ("list_repositories", "list_jobs", "get_job", "pick_project_paths",
+                                                         "rename_repository", "preview_repository_removal", "remove_repository")}}
 
 
 TOOLS = [
     tool("list_repositories", "List registered local Git repositories.", {}, read=True),
     tool("register_repository", "Register an owner-selected local Git worktree path.", {"path": STRING, "label": STRING}, ("path",)),
+    tool("rename_repository", "Update the display label of a registered repository without changing its path or Git configuration.",
+         {"repo_id": STRING, "label": STRING}, ("repo_id", "label")),
+    tool("preview_repository_removal", "Prepare a review to unregister a repository or move its standalone .git directory into the local recovery folder.",
+         {"repo_id": STRING, "mode": STRING}, ("repo_id", "mode")),
+    tool("remove_repository", "Apply a reviewed repository removal. Removing Git requires the exact reviewed display label and retains a local backup.",
+         {"review_id": STRING, "confirmation": STRING}, ("review_id",)),
     tool("pick_project_paths", "Choose local project directories on macOS. Only pass dropped_names on a Finder file drop. No import or initialization.",
          {"initializing": BOOLEAN, "dropped_names": STRINGS}),
     tool("preview_project_import", "Preview independent Git repositories under explicitly selected local directories.",
@@ -843,10 +1015,15 @@ TOOLS = [
          {"task": STRING, "model": STRING, "effort": STRING, "prompt": STRING}, ("task", "model", "effort", "prompt")),
     tool("git_diagnostic_context", "Read a bounded diagnostic snapshot of the selected Git worktree.",
          {"repo_id": STRING, "branch": STRING}, ("repo_id", "branch"), True),
-    tool("inspect_repository", "Read local Git state and optionally query the configured remote without fetching.", {"repo_id": STRING, "branch": STRING, "remote": BOOLEAN}, ("repo_id",), True),
+    tool("inspect_repository", "Read local Git state. The remote check can run in the background without fetching.",
+         {"repo_id": STRING, "branch": STRING, "remote": BOOLEAN, "background_sync": BOOLEAN}, ("repo_id",), True),
+    tool("repository_sync", "Read a background remote check started by inspect_repository without waiting for the network.",
+         {"sync_id": STRING}, ("sync_id",), True),
     tool("preview_notes", "Read a release note draft from the version changelog or selected branch history.", {"repo_id": STRING, "branch": STRING, "version": STRING}, ("repo_id", "branch"), True),
     tool("describe_commit_selection", "Read selected file names, status and line counts for a commit draft. No source text.",
          {"repo_id": STRING, "branch": STRING, "files": STRINGS, "ignore_review": STRING}, ("repo_id", "branch", "files"), True),
+    tool("commit_prompt_context", "Find commit guidance files or read an explicitly associated file from the selected worktree.",
+         {"repo_id": STRING, "branch": STRING, "path": STRING}, ("repo_id", "branch"), True),
     tool("resolve_coauthor", "Resolve an explicit GitHub user profile link into a co-author identity.", {"value": STRING}, ("value",), True),
     tool("integration_sources", "List local branches and configured remotes, or live branches for one remote.",
          {"repo_id": STRING, "remote": STRING}, ("repo_id",), True),
@@ -862,7 +1039,7 @@ TOOLS = [
         "repo_id": STRING, "branch": STRING, "actions": STRINGS, "files": STRINGS, "message": STRING,
         "channel": STRING, "version": STRING, "build_number": INTEGER, "distribution": BOOLEAN, "notes": STRING,
         "description": STRING, "coauthors": STRINGS, "commit_context": STRING, "release_mode": STRING,
-        "ignore_review": STRING, "ignored_paths": STRINGS,
+        "ignore_review": STRING, "ignored_paths": STRINGS, "skip_commit_tests": BOOLEAN,
     }, ("repo_id", "branch", "actions")),
     tool("confirm_plan", "Authorize a reviewed GUI plan and return a short-lived launch ticket.",
          {"job_id": STRING, "digest": STRING, "confirm_push": BOOLEAN, "confirm_release": BOOLEAN, "resume": BOOLEAN}, ("job_id", "digest")),
@@ -878,6 +1055,8 @@ TOOLS = [
 def serve(store, agent_only):
     handlers = {
         "list_repositories": store.list_repositories, "register_repository": store.register,
+        "rename_repository": store.rename_repository, "preview_repository_removal": store.preview_repository_removal,
+        "remove_repository": store.remove_repository,
         "pick_project_paths": project_import.pick_project_paths,
         "preview_project_import": store.preview_project_import, "import_projects": store.import_projects,
         "preview_repository_init": store.preview_repository_init, "initialize_repository": store.initialize_repository,
@@ -887,8 +1066,9 @@ def serve(store, agent_only):
         "review_agent_files": store.review_agent_files,
         "list_dashboard_models": model_gateway.settings_catalogue, "run_dashboard_model": model_gateway.generate_for_task,
         "git_diagnostic_context": store.git_diagnostic_context,
-        "inspect_repository": store.inspect, "preview_notes": store.preview_notes,
+        "inspect_repository": store.inspect, "repository_sync": store.repository_sync, "preview_notes": store.preview_notes,
         "describe_commit_selection": store.describe_commit_selection, "resolve_coauthor": commit_metadata.coauthor,
+        "commit_prompt_context": store.commit_prompt_context,
         "integration_sources": store.integration_sources, "analyze_integration": store.analyze_integration,
         "integration_file": store.integration_file, "preview_integration": store.preview_integration,
         "prepare_plan": store.prepare, "confirm_plan": store.confirm, "review_waiting_job": store.review_waiting_job,

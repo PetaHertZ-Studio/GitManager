@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -62,6 +63,127 @@ class DashboardTests(unittest.TestCase):
                 return job
             time.sleep(0.05)
         self.fail("worker did not finish")
+
+    def test_background_remote_check_returns_branches_and_changes_before_network(self):
+        (self.source / "tracked").write_text("local edit")
+        self.git("branch", "topic")
+        head = self.git("rev-parse", "HEAD")
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocked_remote(root, url, ref):
+            started.set()
+            if not release.wait(5):
+                raise git.Problem("fixture remote timed out")
+            return {ref: head}
+
+        self.addCleanup(self.store.sync_workers.shutdown)
+        with patch.object(git, "remote_refs", side_effect=blocked_remote) as remote:
+            try:
+                view = self.store.inspect(self.id, "main", remote=False, background_sync=True)
+                self.assertTrue(started.wait(2))
+                self.assertEqual(view["sync"]["status"], "checking")
+                self.assertEqual([branch["name"] for branch in view["branches"]], ["main", "topic"])
+                self.assertEqual([change["path"] for change in view["changes"]], ["tracked"])
+                self.assertIsNone(self.store.repository_sync(view["sync_id"])["sync"])
+                repeated = self.store.inspect(self.id, "main", remote=False, background_sync=True)
+                self.assertEqual(repeated["sync_id"], view["sync_id"])
+            finally:
+                release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                result = self.store.repository_sync(view["sync_id"])["sync"]
+                if result is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(result)
+            self.assertEqual(result["status"], "known")
+            self.assertEqual(result["sha"], head)
+            remote.assert_called_once()
+
+    def test_rename_and_unregister_keep_git_and_invalidate_waiting_jobs(self):
+        self.assertEqual(self.store.rename_repository(self.id, " Team App ")["repository"],
+                         {**self.repo, "label": "Team App"})
+        self.assertEqual(self.store.list_repositories()["repositories"][0]["label"], "Team App")
+        head, remote = self.git("rev-parse", "HEAD"), self.git("remote", "get-url", "origin")
+        approved = self.approve(self.prepare(["notes"], version="1.0.0"))
+        preview = self.store.preview_repository_removal(self.id, "unregister")
+        result = self.store.remove_repository(preview["review_id"])
+        self.assertEqual(self.store.remove_repository(preview["review_id"]), result)
+        self.assertEqual(self.store.list_repositories()["repositories"], [])
+        self.assertIsNone(result["recovery_path"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("remote", "get-url", "origin"), remote)
+        with self.assertRaisesRegex(git.Problem, "凭据"):
+            self.store.start(approved["job_id"], approved["ticket"])
+        self.assertEqual(self.store.register(str(self.source))["path"], str(self.source))
+
+    def test_remove_git_archives_history_and_preserves_working_files_and_remote(self):
+        (self.source / "tracked").write_text("local edit")
+        self.git("add", "tracked")
+        head = self.git("rev-parse", "HEAD")
+        preview = self.store.preview_repository_removal(self.id, "remove_git")
+        with self.assertRaisesRegex(git.Problem, "完整仓库名称"):
+            self.store.remove_repository(preview["review_id"], "wrong")
+        self.assertTrue((self.source / ".git").is_dir())
+        self.git("branch", "since-preview")
+        with self.assertRaisesRegex(git.Problem, "已变化"):
+            self.store.remove_repository(preview["review_id"], self.repo["label"])
+        preview = self.store.preview_repository_removal(self.id, "remove_git")
+        result = self.store.remove_repository(preview["review_id"], self.repo["label"])
+        self.assertEqual(self.store.remove_repository(preview["review_id"]), result)
+        self.assertEqual(result["recovery_path"], preview["recovery_path"])
+        recovery = Path(result["recovery_path"])
+        self.assertFalse((self.source / ".git").exists())
+        self.assertEqual((self.source / "tracked").read_text(), "local edit")
+        self.assertEqual(git.git(self.remote, "rev-parse", "HEAD").strip(), head)
+        recovery.rename(self.source / ".git")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertIn("tracked", self.git("diff", "--cached", "--name-only"))
+
+    def test_remove_git_refuses_shared_worktrees_and_running_jobs(self):
+        tree = self.directory / "second"
+        self.git("worktree", "add", "-b", "beta", str(tree))
+        with self.assertRaisesRegex(git.Problem, "关联工作树"):
+            self.store.preview_repository_removal(self.id, "remove_git")
+        self.git("worktree", "remove", str(tree))
+        preview = self.store.preview_repository_removal(self.id, "remove_git")
+        approved = self.approve(self.prepare(["notes"], version="1.0.0"))
+        with self.store.connect() as db:
+            db.execute("UPDATE job SET status='queued' WHERE id=?", (approved["job_id"],))
+        with self.assertRaisesRegex(git.Problem, "正在执行"):
+            self.store.remove_repository(preview["review_id"], self.repo["label"])
+        self.assertTrue((self.source / ".git").is_dir())
+
+    def test_remove_git_restores_metadata_when_registration_update_fails(self):
+        preview = self.store.preview_repository_removal(self.id, "remove_git")
+        with self.store.connect() as db:
+            db.execute("CREATE TRIGGER abort_unregistration BEFORE DELETE ON repository "
+                       "BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+        with self.assertRaisesRegex(git.Problem, "无法移除仓库"):
+            self.store.remove_repository(preview["review_id"], self.repo["label"])
+        self.assertEqual(self.store.repository(self.id), self.repo)
+        self.assertTrue((self.source / ".git").is_dir())
+        self.assertFalse(Path(preview["recovery_path"]).exists())
+
+    def test_commit_prompt_uses_selected_worktree_and_blocks_outside_files(self):
+        guidance = self.source / ".github" / "prompts" / "git-commit.prompt.md"
+        guidance.parent.mkdir(parents=True)
+        guidance.write_text("Subject: use the name of the affected command.\n")
+        rel = ".github/prompts/git-commit.prompt.md"
+        other = self.directory / "outside.md"
+        other.write_text("Outside the worktree.\n")
+        (self.source / "linked.md").symlink_to(other)
+        (self.source / ".env").write_text("TEST_VALUE=fixture\n")
+        self.assertIn(rel, self.store.commit_prompt_context(self.id, "main")["files"])
+        self.assertEqual(self.store.commit_prompt_context(self.id, "main", rel)["text"],
+                         "Subject: use the name of the affected command.")
+        guidance.write_text("Keep the title under 48 characters.\n")
+        self.assertEqual(self.store.commit_prompt_context(self.id, "main", rel)["text"],
+                         "Keep the title under 48 characters.")
+        for invalid in ("../outside.md", "linked.md", ".env"):
+            with self.subTest(path=invalid), self.assertRaises(git.Problem):
+                self.store.commit_prompt_context(self.id, "main", invalid)
 
     def fresh_repository(self, branch="main"):
         root = self.directory / "initial"
@@ -267,6 +389,20 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "staged")
         self.assertEqual(git.git(self.remote, "rev-parse", "main").strip(), before)
         self.assertEqual(len(job["steps"]), 1)
+
+    def test_skip_commit_tests_is_reviewed_and_keeps_push_confirmation(self):
+        (self.source / "tracked").write_text("ready to commit")
+        with self.assertRaisesRegex(git.Problem, "同时选择 Commit"):
+            self.prepare(["push"], skip_commit_tests=True)
+        prepared = self.prepare(["commit", "push"], files=["tracked"], message="Update tracked",
+                                skip_commit_tests=True)
+        self.assertTrue(prepared["plan"]["commit"]["skip_tests"])
+        with self.assertRaisesRegex(git.Problem, "确认推送"):
+            self.approve(prepared)
+        job = self.wait_for_job(prepared, confirm_push=True)
+        self.assertEqual(job["status"], "completed", job["error"])
+        self.assertTrue(job["skip_commit_tests"])
+        self.assertTrue(any("跳过额外的本地测试" in line["text"] for line in job["events"]))
 
     def test_stale_commit_stops_before_any_step(self):
         before = self.git("rev-parse", "HEAD")

@@ -55,6 +55,8 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 「初始化仓库」一次只能选择或拖入一个文件夹。核对目录与初始分支并确认后才会创建 `.git`。
 
+导入后可用「管理仓库」修改显示名称，或仅从面板移除登记。选择「移除本机 Git」后，需要输入仓库显示名称确认。独立仓库的 `.git` 会移到同一磁盘上的 `.state/removed-git/`，项目文件和远程仓库保留。恢复时，将页面显示的 `git-metadata` 目录移回原项目并命名为 `.git`，然后重新导入。有关联工作树、子模块或外置 Git 元数据的仓库可仅从面板移除。
+
 选择框由本机服务通过 macOS 自带的 `osascript` 打开。浏览器只给出文件名时，服务在放下项目时核对本次拖放的文件 URL 和名称。无法匹配时会请你在系统选择框中重新选择。选择和拖放均不上传文件内容。
 
 ## 试一次提交
@@ -62,11 +64,15 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 假设你刚改完 `README.md`，暂存区里还有一份没写完的 `dashboard.js`。这次只想提交文档，可以这样做。
 
 1. 选中仓库和当前工作分支，在「操作计划」里只勾选 **Commit**。
-2. 展开「选择提交文件」，只勾选 `README.md`。填好提交标题和描述，或留空让 AI 补全。
+2. 在「选择提交文件」里只勾选 `README.md`。对照「暂存区」和「工作区」两列，填好提交标题和描述，或留空让 AI 补全。
 3. 点击「预览计划」，核对分支、文件列表和提交文案。只想熟悉流程的话，可以在这里关闭预览。
 4. 点击「确认并执行」。提交成功后，`dashboard.js` 仍留在暂存区，这次提交也不会推送到远程。
 
 > **看板按整个文件提交。** 如果 `README.md` 里只有部分改动已暂存，提交仍会包含它在工作树中的全部改动。预览后若所选文件或暂存区发生变化，看板会要求重新预览。
+
+文件较多时，可以按路径筛选。「全选匹配项」只勾选当前匹配的可选文件，其他已选文件仍会进入计划。清空筛选框可以核对完整选择。
+
+在 **Commit → 文案提示词** 可以设置所有仓库共用的写法，也可以关联当前仓库里的提交规范。填写项目内相对路径，点「查看文件」确认后保存。生成时读取当前分支的文件，项目规范优先于通用写法。
 
 ## 按需启用的功能
 
@@ -89,6 +95,8 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 `git-dashboard-agent` 只提供 `start_job` 和 `get_job`，用来启动已确认的计划和查询进度。两个服务应指向同一个 `server.py`，以便读取同一份任务记录。仅包含 Commit 或 Push 的计划会在点击「确认并执行」后直接在本机运行。
 
+在 Commit 的提交信息中勾选「跳过测试，直接提交」，组合计划也会在确认后直接交给本机服务执行，跳过额外的本地项目测试。该选项按仓库记住。计划中的构建、文件审核和远程 CI 各自照常运行。
+
 ## Artifact 发布配置
 
 <details>
@@ -101,13 +109,21 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 - `integration-ui.js`
 - `special-git.js`
 - `model-settings.js`
+- `remote-config.js`
+- `commit-prompt.js`
+- `repository-manager.js`
 - `icons/git-management.png`
 
 将下列 JSON 作为 `capabilities` 参数。权限管理由 Magpie 内置提供。页面只调用 `git-dashboard`，无需给页面添加 `git-dashboard-agent`。
 
 ```json
 {
-  "db": { "rules": [{ "path": "settings", "read": "owner", "write": "owner" }] },
+  "db": { "rules": [
+    { "path": "settings", "read": "owner", "write": "owner" },
+    { "path": "settings/preferences", "read": "owner", "write": "owner" },
+    { "path": "settings/model-routing", "read": "owner", "write": "owner" },
+    { "path": "settings/commit-prompts", "read": "owner", "write": "owner" }
+  ] },
   "user": {},
   "comments": {},
   "sample": {},
@@ -115,9 +131,12 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
     "servers": [{
       "server": "git-dashboard",
       "tools": [
-        "list_repositories", "pick_project_paths", "preview_project_import", "import_projects",
-        "preview_repository_init", "initialize_repository", "inspect_repository",
-        "review_agent_files", "preview_notes", "describe_commit_selection",
+        "list_repositories", "register_repository", "pick_project_paths", "preview_project_import", "import_projects",
+        "rename_repository", "preview_repository_removal", "remove_repository",
+        "preview_repository_init", "initialize_repository", "inspect_repository", "repository_sync",
+        "preview_remote_add", "add_remote", "list_github_remote_owners", "preview_github_remote", "create_github_remote",
+        "review_agent_files", "list_dashboard_models", "run_dashboard_model", "git_diagnostic_context",
+        "preview_notes", "describe_commit_selection", "commit_prompt_context",
         "resolve_coauthor", "integration_sources", "analyze_integration",
         "integration_file", "preview_integration", "prepare_plan", "confirm_plan",
         "review_waiting_job", "start_job", "get_job", "list_jobs"
@@ -143,7 +162,7 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 - 仓库路径、任务和审核记录默认保存在本项目的 `.state/`。该目录已列入 [`.gitignore`](.gitignore)。公开源码或手工打包时，请排除整个 `.state/`，也不要附带个人的 Magpie 或 Codex 配置。
 - 看板将分支选择等偏好写入 Artifact 的 `settings/preferences`。建议保留私有页面，向他人分发源码。
-- 使用 AI 功能时，提交文案会用到文件名和变更统计，冲突建议会用到文件内容，Agent 文件检查会用到候选文本片段。这些数据可能发送给所配置的模型服务商。
+- 使用 AI 功能时，提交文案会用到文件名、变更统计和你关联的提交规范，冲突建议会用到文件内容，Agent 文件检查会用到候选文本片段。这些数据可能发送给所配置的模型服务商。
 
 ## 那这个仓库归谁管？
 

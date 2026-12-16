@@ -90,8 +90,31 @@ def resolve_repo(repo):
     return root
 
 
-def branches(repo):
-    root = resolve_repo(repo)
+def git_removal_snapshot(entry):
+    root = resolve_repo(entry)
+    metadata = root / ".git"
+    if str(metadata) != entry["common"] or metadata.is_symlink() or not metadata.is_dir():
+        raise Problem("此仓库的 Git 元数据存放在独立目录，或与其他工作树共用。可以仅从面板移除。")
+    if (git(root, "worktree", "list", "--porcelain", "-z").count("\0worktree ")
+            or git(root, "rev-parse", "--show-superproject-working-tree").strip()
+            or os.path.lexists(metadata / "modules")):
+        raise Problem("此仓库有关联工作树或子模块。可以仅从面板移除。")
+    assert_normal(root)
+    files = {}
+    for name in ("HEAD", "index", "config", "packed-refs"):
+        marker = metadata / name
+        if marker.exists():
+            info = marker.stat()
+            files[name] = [info.st_ino, info.st_size, info.st_mtime_ns]
+    root_stat, git_stat = root.stat(), metadata.lstat()
+    return {
+        "root": [root_stat.st_dev, root_stat.st_ino], "metadata": [git_stat.st_dev, git_stat.st_ino],
+        "version": fingerprint({"refs": git(root, "for-each-ref", "--format=%(refname) %(objectname)"), "files": files}),
+    }
+
+
+def branches(repo, *, root=None):
+    root = root if root is not None else resolve_repo(repo)
     raw = git(root, "for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads")
     trees = {}
     unborn = {}
@@ -101,7 +124,7 @@ def branches(repo):
         if not ref.startswith("refs/heads/") or not path:
             continue
         try:
-            target, common = worktree(path)
+            target, common = (root, Path(repo["common"])) if path == str(root) else worktree(path)
         except (Problem, OSError):
             continue
         if str(common) == repo["common"] and (repo["profile"] != "whiskymac" or target in (root, root.parent / "beta")):
@@ -243,8 +266,8 @@ def check_new_remote(path, name, url):
     validate_remote_url(url)
 
 
-def remote_target(repo, branch):
-    root = resolve_repo(repo)
+def remote_target(repo, branch, *, root=None):
+    root = root if root is not None else resolve_repo(repo)
     remotes = git(root, "remote").splitlines()
     name = branch["remote"] or ("origin" if "origin" in remotes else remotes[0] if len(remotes) == 1 else "")
     if not name:

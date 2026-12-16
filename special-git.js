@@ -70,13 +70,33 @@ const specialDrawer = $("special-git-dialog");
 const specialInput = $("special-git-details");
 const specialPreset = $("special-git-preset");
 const thread = $("special-git-thread");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// Keep the latest reply in view while the composer or request preview changes height.
+// Leave the scroll position alone when the reader has moved up the conversation.
+let threadHeight = 0;
+new ResizeObserver(() => {
+  const height = thread.clientHeight;
+  if (height && threadHeight && thread.scrollHeight - threadHeight - thread.scrollTop < 12) {
+    thread.scrollTop = thread.scrollHeight;
+  }
+  threadHeight = height;
+}).observe(thread);
+
+function appendChatMessage(message, isReply = false) {
+  $("special-git-messages").append(message);
+  if (!specialDrawer.open || reducedMotion.matches) return;
+  // Animate only this new message, so reopening a conversation never replays its history.
+  message.animate([
+    {opacity: 0, transform: isReply ? "translateY(6px)" : "translateY(10px) scale(.985)"},
+    {opacity: 1, transform: "none"},
+  ], {duration: isReply ? 240 : 180, easing: "cubic-bezier(.2, 0, 0, 1)"});
+}
 
 function toggleRequestPreview(open) {
-  const atBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 12;
-  $("special-git-preview").hidden = !open;
+  $("special-git-preview").inert = !open;
   $("special-git-options").setAttribute("aria-expanded", String(open));
   $("special-git-options").textContent = open ? "收起请求" : "预览请求";
-  if (atBottom) thread.scrollTop = thread.scrollHeight;
 }
 
 function updateSpecialGit() {
@@ -97,8 +117,10 @@ function updateSpecialGit() {
   for (const button of $("special-git-suggestions").children) {
     button.setAttribute("aria-pressed", String(button.value === preset));
   }
-  $("special-git-preset-hint").textContent = choice.guidance || (!canUseAI ? "暂无诊断模型，可复制请求或发给 Codex。" : "");
-  $("special-git-preset-hint").hidden = !$("special-git-preset-hint").textContent;
+  const hint = $("special-git-preset-hint");
+  const guidance = choice.guidance || (!canUseAI ? "暂无诊断模型，可复制请求或发给 Codex。" : "");
+  if (guidance && hint.textContent !== guidance) hint.textContent = guidance;
+  hint.parentElement.inert = !guidance;
   $("special-git-repair").disabled = busy || context.checkedOut === false;
   $("special-git-prompt").value = prompt;
   $("special-git-send").disabled = busy || missing || tooLong || !state.comments;
@@ -166,12 +188,13 @@ async function diagnoseSpecialGit() {
   alertLine("special-git-error");
   $("special-git-repair").checked = false;
   toggleRequestPreview(false);
-  messages.append(bubble);
+  appendChatMessage(bubble);
   specialInput.value = "";
   specialInput.style.height = "";
   specialPreset.value = "custom";
   updateSpecialGit();
   thread.scrollTop = thread.scrollHeight;
+  let followReply = true;
   try {
     const local = context.repoId && context.branch
       ? await call("git_diagnostic_context", {repo_id: context.repoId, branch: context.branch}, true) : null;
@@ -188,7 +211,8 @@ async function diagnoseSpecialGit() {
     answered = true;
     const reply = node("div", undefined, "chat-answer");
     reply.append(node("small", "AI 诊断 · " + modelCaption(selection)), node("p", answer));
-    messages.append(reply);
+    followReply = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 24;
+    appendChatMessage(reply, true);
   } catch (error) {
     if (turns === specialGit.turns) alertLine("special-git-error", readableError(message(error)));
   } finally {
@@ -200,7 +224,11 @@ async function diagnoseSpecialGit() {
         specialInput.value = draft;
       }
       updateSpecialGit();
-      if (specialDrawer.open && answered) messages.lastElementChild.scrollIntoView({block: "start"});
+      if (specialDrawer.open && answered && followReply) {
+        const reply = messages.lastElementChild;
+        const top = thread.scrollHeight - Math.max(thread.clientHeight, reply.offsetHeight + 24);
+        thread.scrollTo({top, behavior: reducedMotion.matches ? "instant" : "smooth"});
+      }
       if (!$("special-git-error").hidden) thread.scrollTop = thread.scrollHeight;
       if (specialDrawer.open) specialInput.focus({ preventScroll: true });
     }
@@ -252,7 +280,7 @@ async function sendSpecialGit(event) {
 
 $("open-special-git").addEventListener("click", () => openSpecialGit(gitSpecialContext(), $("open-special-git")));
 $("special-git-form").addEventListener("submit", sendSpecialGit);
-$("special-git-options").addEventListener("click", () => toggleRequestPreview($("special-git-preview").hidden));
+$("special-git-options").addEventListener("click", () => toggleRequestPreview($("special-git-preview").inert));
 $("special-git-new").addEventListener("click", () => {
   resetSpecialChat();
   specialInput.focus();
