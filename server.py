@@ -19,6 +19,7 @@ import uuid
 import agent_review
 import commit_metadata
 import delivery
+import github_remote
 import integration
 import model_gateway
 import project_import
@@ -205,6 +206,41 @@ class Store:
             repo.git(root, "remote", "add", "--", plan["name"], plan["url"])
             db.execute("DELETE FROM dashboard_review WHERE id=? AND kind='remote-add'", (review_id,))
         return {"name": plan["name"], "url": plan["url"]}
+
+    def preview_github_remote(self, repo_id, owner, repository_name, visibility="private", protocol="https", name="origin"):
+        entry = self.repository(repo_id)
+        root = repo.resolve_repo(entry)
+        remote = github_remote.preview(owner.strip(), repository_name.strip(), visibility, protocol)
+        name = name.strip()
+        repo.check_new_remote(root, name, remote["url"])
+        plan = {**remote, "repo_id": repo_id, "path": str(root), "common": entry["common"], "name": name}
+        review_id = self.save_review("github-remote", plan)
+        return {"review_id": review_id, "repository": entry["label"], "path": plan["path"], "name": name,
+                **{key: plan[key] for key in ("slug", "visibility", "protocol", "url")}}
+
+    def create_github_remote(self, review_id):
+        plan = self.read_review(review_id, "github-remote")
+        entry = self.repository(plan["repo_id"])
+        root = repo.resolve_repo(entry)
+        if str(root) != plan["path"] or entry["common"] != plan["common"]:
+            raise repo.Problem("本机仓库已变化，请重新预览。")
+        if github_remote.account() != plan["account"]:
+            raise repo.Problem("GitHub 登录账号已切换，请重新预览。")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            repo.check_new_remote(root, plan["name"], plan["url"])
+            # Consume the approval before the external write, including when the response times out.
+            claimed = db.execute("DELETE FROM dashboard_review WHERE id=? AND kind='github-remote'", (review_id,))
+            if claimed.rowcount != 1:
+                raise repo.Problem("创建计划已使用，请重新预览。")
+        created = github_remote.create(plan)
+        try:
+            root = repo.resolve_repo(entry)
+            repo.check_new_remote(root, plan["name"], plan["url"])
+            repo.git(root, "remote", "add", "--", plan["name"], plan["url"])
+        except (OSError, repo.Problem) as exc:
+            return {**created, "name": plan["name"], "linked": False, "error": repo.safe_error(exc)}
+        return {**created, "name": plan["name"], "linked": True}
 
     def import_projects(self, review_id, paths, label=""):
         candidates = {item["path"]: item for item in self.read_review(review_id, "import")}
@@ -792,6 +828,12 @@ TOOLS = [
          {"repo_id": STRING, "url": STRING, "name": STRING}, ("repo_id", "url")),
     tool("add_remote", "Add the new remote to local Git configuration using its reviewed plan.",
          {"review_id": STRING}, ("review_id",)),
+    tool("list_github_remote_owners", "Read the GitHub CLI account and its visible organizations.", {}, read=True),
+    tool("preview_github_remote", "Review an empty GitHub repository and its local remote configuration.",
+         {"repo_id": STRING, "owner": STRING, "repository_name": STRING, "visibility": STRING, "protocol": STRING,
+          "name": STRING}, ("repo_id", "owner", "repository_name")),
+    tool("create_github_remote", "Create the reviewed empty GitHub repository and link it as a local remote.",
+         {"review_id": STRING}, ("review_id",)),
     tool("import_projects", "Register only the repositories explicitly selected from an import preview.",
          {"review_id": STRING, "paths": STRINGS, "label": STRING}, ("review_id", "paths")),
     tool("review_agent_files", "Review local and outbound file metadata and bounded excerpts using a configured Codex model.",
@@ -840,6 +882,8 @@ def serve(store, agent_only):
         "preview_project_import": store.preview_project_import, "import_projects": store.import_projects,
         "preview_repository_init": store.preview_repository_init, "initialize_repository": store.initialize_repository,
         "preview_remote_add": store.preview_remote_add, "add_remote": store.add_remote,
+        "list_github_remote_owners": github_remote.owners, "preview_github_remote": store.preview_github_remote,
+        "create_github_remote": store.create_github_remote,
         "review_agent_files": store.review_agent_files,
         "list_dashboard_models": model_gateway.settings_catalogue, "run_dashboard_model": model_gateway.generate_for_task,
         "git_diagnostic_context": store.git_diagnostic_context,

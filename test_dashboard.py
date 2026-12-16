@@ -180,6 +180,69 @@ class DashboardTests(unittest.TestCase):
             self.store.add_remote(preview["review_id"])
         self.assertEqual(git.git(root, "config", "--get", "remote.origin.url").strip(), "https://example.invalid/current.git")
 
+    def test_github_remote_creates_empty_private_repo_and_links_without_pushing(self):
+        root, repo_id = self.fresh_repository()
+        actor = {"login": "fixture", "id": 101}
+        remote = {"full_name": "fixture/project", "owner": {"id": 101}, "visibility": "private"}
+        with patch("delivery.gh_json", side_effect=[actor, [], None, actor, remote]) as api:
+            review = self.store.preview_github_remote(repo_id, "fixture", "project")
+            self.assertEqual(len(api.call_args_list), 3)
+            self.assertFalse(git.git(root, "remote").strip())
+            self.assertEqual(review["visibility"], "private")
+            result = self.store.create_github_remote(review["review_id"])
+            api.assert_called_with("api", "--method", "POST", "user/repos", timeout=30,
+                                   data={"name": "project", "private": True, "auto_init": False})
+            self.assertTrue(result["linked"])
+            self.assertEqual(git.remote_url(root, "origin"), "https://github.com/fixture/project.git")
+            self.assertFalse(git.git(root, "rev-parse", "--verify", "HEAD", optional=True).stdout.strip())
+            with self.assertRaisesRegex(git.Problem, "重新预览"):
+                self.store.create_github_remote(review["review_id"])
+            self.assertEqual(api.call_count, 5)
+
+    def test_github_remote_public_org_reports_created_when_local_link_collides(self):
+        root, repo_id = self.fresh_repository()
+        actor = {"login": "fixture", "id": 101}
+        organization = {"login": "team", "id": 202}
+
+        def create_while_origin_is_added():
+            git.git(root, "remote", "add", "origin", "https://example.invalid/existing.git")
+            return {"full_name": "team/project", "owner": {"id": 202}, "visibility": "public"}
+
+        def api(*args, **kwargs):
+            path = args[-1]
+            if path == "user":
+                return actor
+            if path.startswith("user/orgs?"):
+                return [organization]
+            if path == "repos/team/project":
+                return None
+            if path == "orgs/team/repos":
+                self.assertEqual(kwargs["data"], {"name": "project", "private": False, "auto_init": False})
+                return create_while_origin_is_added()
+            self.fail(f"Unexpected GitHub call: {path}")
+
+        with patch("delivery.gh_json", side_effect=api):
+            review = self.store.preview_github_remote(repo_id, "team", "project", "public", "ssh")
+            result = self.store.create_github_remote(review["review_id"])
+        self.assertFalse(result["linked"])
+        self.assertEqual(result["html_url"], "https://github.com/team/project")
+        self.assertEqual(result["url"], "git@github.com:team/project.git")
+        self.assertIn("远程 origin 已存在", result["error"])
+        self.assertEqual(git.remote_url(root, "origin"), "https://example.invalid/existing.git")
+
+    def test_github_remote_rejects_existing_repo_and_changed_login(self):
+        root, repo_id = self.fresh_repository()
+        actor = {"login": "fixture", "id": 101}
+        with patch("delivery.gh_json", side_effect=[actor, [], {"id": 88}]):
+            with self.assertRaisesRegex(git.Problem, "已存在"):
+                self.store.preview_github_remote(repo_id, "fixture", "project")
+        with patch("delivery.gh_json", side_effect=[actor, [], None, {"login": "other", "id": 102}]) as api:
+            review = self.store.preview_github_remote(repo_id, "fixture", "project")
+            with self.assertRaisesRegex(git.Problem, "登录账号已切换"):
+                self.store.create_github_remote(review["review_id"])
+            self.assertEqual(api.call_count, 4)
+        self.assertFalse(git.git(root, "remote").strip())
+
     def test_initial_plan_refuses_a_push_to_an_existing_remote_branch(self):
         root, repo_id = self.fresh_repository()
         (root / "README.md").write_text("Unrelated project\n")

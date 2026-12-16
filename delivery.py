@@ -244,13 +244,13 @@ def verified_assets(repo, version, sha):
     return {"assets": assets, "signing": manifest.get("signing", "unknown"), "notarized": manifest.get("notarized", False)}
 
 
-def gh_json(*args, data=None, optional=False):
+def gh_json(*args, data=None, optional=False, timeout=180):
     command = [GH, *args]
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
     if data is not None:
         command += ["--input", "-"]
     result = run(command, env=env, input_text=json.dumps(data) if data is not None else None,
-                 timeout=180, optional=True)
+                 timeout=timeout, optional=True)
     if result.returncode:
         if optional and re.search(r"\bHTTP 404\b", result.stderr):
             return None

@@ -241,13 +241,34 @@
       <header class="dialog-head"><h2 id="remote-config-title">配置远程</h2><button type="button" class="button quiet icon-button" aria-label="关闭" id="close-remote-config" data-close="remote-config-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
       <div class="dialog-body">
         <p id="remote-config-repository" class="fine"></p>
+        <label>配置方式<select id="remote-config-mode">
+          <option value="existing">关联已有远程</option>
+          <option value="create">新建 GitHub 仓库</option>
+        </select></label>
         <label>远程名称<input id="remote-config-name" required maxlength="200" value="origin" spellcheck="false"></label>
-        <label>远程仓库地址<input id="remote-config-url" required maxlength="2000" placeholder="https://github.com/user/repo.git" autocomplete="off" spellcheck="false"></label>
-        <p class="fine">粘贴已有仓库的 HTTPS 或 SSH 克隆地址。保存后就可以单独确认 Push。</p>
+        <fieldset id="remote-config-existing" class="remote-config-fields">
+          <label>远程仓库地址<input id="remote-config-url" required maxlength="2000" placeholder="https://github.com/user/repo.git" autocomplete="off" spellcheck="false"></label>
+          <p class="fine">粘贴已有仓库的 HTTPS 或 SSH 克隆地址。</p>
+        </fieldset>
+        <fieldset id="remote-config-create" class="remote-config-fields" hidden disabled>
+          <div class="pair">
+            <label>GitHub 所有者<select id="remote-github-owner" required></select></label>
+            <label>仓库名<input id="remote-github-name" required maxlength="100" autocomplete="off" spellcheck="false"></label>
+          </div>
+          <div class="pair">
+            <label>可见性<select id="remote-github-visibility"><option value="private">私有</option><option value="public">公开</option></select></label>
+            <label>连接协议<select id="remote-github-protocol"><option value="https">HTTPS</option><option value="ssh">SSH</option></select></label>
+          </div>
+          <div class="note-actions">
+            <p id="remote-github-account" class="fine" role="status"></p>
+            <button type="button" class="button quiet" id="remote-github-refresh">刷新所有者</button>
+          </div>
+        </fieldset>
         <div id="remote-config-plan" class="output" hidden>
-          <strong>将添加到本机 Git 配置</strong>
+          <strong id="remote-config-plan-title">将添加到本机 Git 配置</strong>
           <p id="remote-config-detail" class="mono"></p>
         </div>
+        <a id="remote-github-created" target="_blank" rel="noopener noreferrer" hidden>在 GitHub 打开已创建的仓库</a>
         <p id="remote-config-error" class="error" role="alert" hidden></p>
       </div>
       <footer class="panel-foot"><button type="submit" class="button primary" id="remote-config-submit">预览配置</button></footer>

@@ -199,6 +199,7 @@ html { scroll-padding-bottom: 76px; }
 .init-success { margin: 12px 0 0; color: var(--on-tonal); }
 #open-remote-config { min-height: 30px; margin: 3px -9px 0; padding: 4px 9px; font-size: 13px; }
 #remote-config-detail { white-space: pre-wrap; }
+.remote-config-fields { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
 body:has(#workspace[aria-busy=true]) #refresh .icon { animation: spin 1.1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
