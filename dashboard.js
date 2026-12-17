@@ -10,6 +10,13 @@ const activeStatuses = new Set(["queued", "running", "approved"]);
 const actionNames = { commit: "Commit", push: "Push", build: "Build", release: "Release", notes: "Release Notes", integrate: "分支整合" };
 const labels = { approved: "待执行", expired: "确认已过期", queued: "排队", running: "运行中", completed: "完成", failed: "失败", pending: "等待", skipped: "已跳过" };
 const savedActions = new Set(["commit", "build", "notes"]);
+const disclosureHelp = new Map([
+  ["none", "建议忽略所有识别出的 Agent 文件。"],
+  ["minimal", "允许简短署名或工具说明，建议忽略 Agent 指令、配置和内部资料。"],
+  ["documents", "允许普通说明和示例，建议忽略主要提示词及项目规划。"],
+  ["most", "允许大部分内容，建议忽略关键提示、未公开的重要规划和私有记录。"],
+]);
+const defaultDisclosure = "documents";
 const state = {
   mcp: null, dbRef: null, permissions: null, comments: null, sample: null, prefs: { repos: {} },
   repositories: [], view: null, selectedFiles: new Set(), prepared: null, ticket: null,
@@ -37,8 +44,8 @@ function alertLine(id, value = "", repairContext) {
   const target = $(id);
   target.hidden = !value;
   target.classList.remove("repair-error");
-  target.textContent = value;
-  if (value && repairContext) appendCodexRepair(target, value, repairContext);
+  target.textContent = typeof value === "string" ? value : message(value);
+  if (value && (repairContext || isMagpieRequestError(value))) appendRepairAction(target, value, repairContext);
 }
 
 function formatDate(timestamp) {
@@ -67,7 +74,8 @@ function usesLocalAutomation(actions, skipCommitTests = false) {
 async function call(name, input = {}, fresh = false) {
   if (!state.mcp) throw Error("Magpie MCP 连接不可用。");
   const result = await state.mcp.callTool(server, name, input, fresh ? { cache: false } : undefined);
-  if (!result || result.isError) throw Error(message(result));
+  if (!result) throw Error("Magpie MCP 未返回结果。");
+  if (result.isError) throw Object.assign(Error(message({result})), {result});
   return result.payload;
 }
 
@@ -94,6 +102,7 @@ function savePrefs() {
         channel: $("channel").value,
         distribution: $("distribution").value,
         ignoreAgent: $("ignore-agent-files").checked,
+        agentDisclosure: $("agent-disclosure").value,
         skipCommitTests: $("skip-commit-tests").checked,
         actions: activeActions().filter((action) => savedActions.has(action)),
       },
@@ -153,6 +162,7 @@ async function connect(promptForPermission = false, selectRepo = null) {
       return;
     }
     const result = await call("list_repositories", {}, true);
+    setPickerLanguage(result.system_language);
     state.repositories = result.repositories;
     if (!state.repositories.length) {
       onConnection("添加仓库后，即可查看分支、工作树和执行记录。", null, true);
@@ -205,6 +215,7 @@ async function loadRepo(id, branch, switchRepo = false) {
       $("channel").value = preferences.channel || (view.selected.name === "Beta" ? "beta" : "stable");
       $("distribution").value = preferences.distribution || "local";
       $("ignore-agent-files").checked = preferences.ignoreAgent === true;
+      $("agent-disclosure").value = disclosureHelp.has(preferences.agentDisclosure) ? preferences.agentDisclosure : defaultDisclosure;
       $("skip-commit-tests").checked = preferences.skipCommitTests === true;
       for (const field of fields) {
         field.checked = savedActions.has(field.value) && Array.isArray(preferences.actions) && preferences.actions.includes(field.value);
@@ -465,8 +476,8 @@ function paintBranches(view) {
 }
 
 function fileStatus(code, area) {
-  const names = { M: "修改", A: "新增", D: "删除", T: "类型变化", U: "冲突", "?": "未跟踪", " ": "—" };
-  const status = node("span", names[code] || code, "file-status");
+  const names = { M: "modified", A: "added", D: "deleted", T: "typeChanged", U: "conflict", "?": "untracked" };
+  const status = node("span", names[code] ? pickerText(names[code]) : code.trim() || "—", "file-status");
   status.dataset.code = code;
   status.setAttribute("aria-label", area + " " + status.textContent);
   return status;
@@ -480,8 +491,8 @@ function paintFiles() {
   if (!current.length) {
     const branch = state.view.selected;
     $("worktree-empty").querySelector("svg").toggleAttribute("hidden", !branch.path);
-    $("worktree-empty-title").textContent = branch.path ? "工作树干净" : "此分支尚未检出";
-    $("worktree-empty-hint").textContent = branch.path ? branch.name + " 没有待提交的改动" : "切换到有工作树的分支以查看文件变更。";
+    $("worktree-empty-title").textContent = branch.path ? pickerText("clean") : pickerText("unchecked");
+    $("worktree-empty-hint").textContent = branch.path ? pickerText("noChanges", branch.name) : pickerText("inspectBranch");
   }
   const names = new Set(selectableFiles().map((item) => item.path));
   state.selectedFiles = new Set([...state.selectedFiles].filter((name) => names.has(name)));
@@ -500,10 +511,10 @@ function paintFiles() {
       updateFields();
     });
     const path = node("span", item.path, "file-path");
-    if (cb.disabled) path.append(node("small", "受保护", "file-protection"));
+    if (cb.disabled) path.append(node("small", pickerText("protected"), "file-protection"));
     const [index, worktree] = item.status === "??" ? " ?" : item.status;
     row.title = item.status + "  " + item.path;
-    row.append(cb, path, fileStatus(index, "暂存区"), fileStatus(worktree, "工作区"));
+    row.append(cb, path, fileStatus(index, pickerText("index")), fileStatus(worktree, pickerText("worktree")));
     fragment.append(row);
   }
   area.append(fragment);
@@ -522,14 +533,13 @@ function filterFiles() {
     checkbox.parentElement.hidden = !match;
     if (match) matches++;
   }
-  $("file-matches").textContent = query ? matches + " 项" : "";
+  $("file-matches").textContent = query ? pickerText("matchCount", matches) : "";
   $("no-file-match").hidden = matches > 0;
   updateFileSelectionControls();
 }
 
 function selectableFiles() {
-  const audit = $("ignore-agent-files").checked;
-  return (state.view?.changes || []).filter((item) => item.commit_allowed === true || (audit && item.commit_allowed_with_review === true));
+  return (state.view?.changes || []).filter((item) => item.commit_allowed === true);
 }
 
 function matchingFiles(files, query) {
@@ -545,10 +555,10 @@ function updateFileSelectionControls() {
   const all = visible.length > 0 && visible.length === inView;
   const button = $("select-all-files");
   button.disabled = !visible.length || state.loadPending;
-  button.textContent = query ? (all ? "取消匹配项" : "全选匹配项") : (all ? "取消全选" : "全选");
-  $("file-selection-summary").textContent = `已选 ${selected} / ${files.length}`;
+  button.textContent = pickerText(query ? (all ? "deselectMatches" : "selectMatches") : (all ? "deselectAll" : "selectAll"));
+  $("file-selection-summary").textContent = pickerText("selected", selected, files.length);
   $("show-all-files").hidden = !chosen("commit") || selected <= inView;
-  $("show-all-files").textContent = `还有 ${selected - inView} 个已选文件未显示，清空筛选`;
+  $("show-all-files").textContent = pickerText("hiddenSelected", selected - inView);
 }
 
 function paintAuthors() {
@@ -611,11 +621,17 @@ function updateFields() {
   $("commit-fields").hidden = !committing;
   $("skip-commit-tests").disabled = state.loadPending || state.planning;
   $("agent-ignore-option").hidden = !actions.some((action) => ["commit", "push", "release"].includes(action));
+  const agentReviewEnabled = $("ignore-agent-files").checked;
+  $("agent-disclosure-field").hidden = !agentReviewEnabled;
+  $("ignore-agent-files").disabled = $("agent-disclosure").disabled = state.loadPending || state.planning;
+  $("agent-disclosure-hint").textContent = agentReviewEnabled
+    ? disclosureHelp.get($("agent-disclosure").value) + " 预览时由 Codex 读取候选文本。"
+    : "允许 Agent 文件，跳过 AI 复核。";
   $("version-fields").hidden = !["build", "release", "notes"].some(chosen);
   $("files-details").hidden = !state.view || (!committing && !$("version-fields").hidden);
   $("branch-overview").hidden = $("files-details").hidden || committing || !(state.view?.branches.length > 1);
   $("branch-overview").inert = $("files-details").inert = state.loadPending;
-  $("files-title").textContent = committing ? "选择提交文件" : "文件变更";
+  $("files-title").textContent = committing ? pickerText("chooseCommit") : pickerText("changes");
   $("choose-files").hidden = committing || !state.view?.changes.length;
   $("file-actions").hidden = $("file-warning").hidden = !committing;
   $("files").disabled = !committing || state.loadPending;
@@ -632,7 +648,7 @@ function updateFields() {
   const needsReleaseVersion = chosen("release") && !$("desired-version").value.trim();
   $("preview-hint").textContent = !state.view || state.loadPending ? ""
     : !actions.length ? "请至少选择一项操作"
-      : needsFiles ? "请选择要提交的文件" : needsReleaseVersion ? "请填写要保存或发布的版本号" : "";
+      : needsFiles ? pickerText("chooseCommit") : needsReleaseVersion ? "请填写要保存或发布的版本号" : "";
   $("preview").disabled = !state.view || state.loadPending || !actions.length || state.planning || needsFiles || needsReleaseVersion;
 }
 
@@ -666,20 +682,88 @@ function planPart(label, description, list) {
   $("plan-body").append(section);
 }
 
+function planSummaryItem(label, value, tone = "") {
+  const item = node("div", undefined, "plan-summary-item");
+  if (tone) item.dataset.tone = tone;
+  item.append(node("dt", label), node("dd", value || "—"));
+  return item;
+}
+
+function planActionChip(action) {
+  const chip = node("span", actionNames[action] || action, "plan-action-chip");
+  chip.dataset.action = action;
+  return chip;
+}
+
+function renderPlanOverview(plan) {
+  const branch = plan.branch || {};
+  const actions = plan.actions || [];
+  const actionText = actions.map((action) => actionNames[action] || action).join("、");
+  const target = [plan.repository, branch.name].filter(Boolean).join(" / ");
+  const base = branch.sha ? "基于 " + short(branch.sha) : "尚无提交 · 首次提交";
+  const local = usesLocalAutomation(actions, plan.commit?.skip_tests);
+
+  $("plan-overview-title").textContent = target || "操作计划";
+  $("plan-overview-subtitle").textContent = [base, branch.path ? "已检出工作树" : "分支未检出"].join(" · ");
+  $("plan-overview-mode").textContent = local ? "本机执行" : "确认后执行";
+  $("plan-overview-mode").dataset.tone = local ? "local" : "remote";
+  $("plan-action-chips").replaceChildren(...actions.map(planActionChip));
+
+  const summary = [];
+  if (plan.commit) {
+    const count = plan.commit.snapshot?.files?.length || 0;
+    summary.push(planSummaryItem("Commit", [plan.commit.message, count ? count + " 个文件" : "文件待确认"].filter(Boolean).join(" · ")));
+  }
+  if (plan.push) {
+    const push = plan.push;
+    const remote = [push.name, push.ref?.replace(/^refs\/heads\//, "")].filter(Boolean).join(" / ");
+    const count = Number.isFinite(push.commit_count) ? push.commit_count + " 个提交" : "提交范围待确认";
+    summary.push(planSummaryItem("Push", [remote, count].filter(Boolean).join(" · "), "attention"));
+  }
+  if (plan.integration) {
+    const merge = plan.integration;
+    const source = [merge.source?.remote, merge.source?.branch].filter(Boolean).join("/") || "来源分支";
+    summary.push(planSummaryItem("分支整合", `${source} → ${merge.result_branch || branch.name}`, merge.files?.length ? "attention" : ""));
+  }
+  if (plan.build) {
+    const build = plan.build;
+    summary.push(planSummaryItem("Build", [build.version, "#" + build.number].filter(Boolean).join(" · ")));
+  }
+  if (plan.release) {
+    const release = plan.release;
+    const mode = release.mode === "draft" ? "GitHub 草稿" : "公开发布";
+    summary.push(planSummaryItem("Release", [release.tag, mode].filter(Boolean).join(" · "), release.mode === "publish" ? "danger" : "attention"));
+  }
+  if (actions.includes("notes")) summary.push(planSummaryItem("Release Notes", plan.notes ? "生成本地发布说明" : "发布说明为空"));
+  $("plan-summary-grid").replaceChildren(...summary);
+
+  const note = $("plan-overview-note");
+  const confirmations = actions.filter((action) => ["push", "release"].includes(action));
+  const notes = [];
+  if (confirmations.length) notes.push("需要确认 " + confirmations.map((action) => actionNames[action]).join("、"));
+  if (plan.commit?.skip_tests) notes.push("已选择跳过本机测试");
+  if (plan.agent_ignore) notes.push("包含 Agent 文件复核结果");
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" · ");
+}
+
 function review(result, copy) {
   state.prepared = result;
   const plan = result.plan;
   $("plan-body").replaceChildren();
   $("confirmations").replaceChildren();
   alertLine("review-error");
+  renderPlanOverview(plan);
+  $("plan-details").open = false;
   planPart(plan.repository + " · " + plan.branch.name, plan.branch.sha ? "基于 " + plan.branch.sha : "初始提交",
     plan.branch.path ? [plan.branch.path] : []);
   if (plan.agent_ignore) {
     const ignored = plan.agent_ignore;
     const model = ignored.model ? ignored.model + " · " + ignored.effort : "无需调用模型";
-    planPart("Agent 文件复核", model, ignored.paths.length ? ignored.paths : ["没有选中要忽略的文件"]);
+    planPart("Agent 文件复核", [agentDisclosureLabel(ignored.disclosure), model].filter(Boolean).join(" · "),
+      ignored.paths.length ? ignored.paths : ["没有选中要忽略的文件"]);
     if (ignored.content !== null) planPart(".gitignore 新增规则",
-      ignored.commit_rules ? "将随本次 Commit 提交。" : "将写入本地工作树。", ignored.rules);
+      ignored.commit_rules ? "将随本次 Commit 提交，规则中包含被忽略的路径名称。" : "将写入本地工作树。", ignored.rules);
     if (state.agentReview && copy?.ignore_review === state.agentReview.result.review_id) {
       const edit = node("button", "返回调整忽略项", "button quiet");
       edit.type = "button";
@@ -796,7 +880,7 @@ async function fillCommitCopy(input, selection, settings) {
   try {
     draft = await askDashboardModel("commit", prompt, selection);
   } catch (error) {
-    throw Error("AI 未能生成提交文案。可重试，或手动填写空白项。 " + message(error));
+    throw Error("AI 未能生成提交文案。可重试，或手动填写空白项。 " + message(error), {cause: error});
   }
   const nextTitle = title || (typeof draft?.title === "string" ? draft.title.replace(/[\r\n]+/g, " ").trim() : "");
   const nextDescription = description || (typeof draft?.description === "string"
@@ -821,7 +905,14 @@ function planForm(view) {
       ...($("skip-commit-tests").checked ? {skip_commit_tests: true} : {}),
     });
     if (actions.includes("release")) input.release_mode = $("release-mode").value;
+    if (!$("agent-ignore-option").hidden && $("ignore-agent-files").checked) {
+      input.agent_disclosure = $("agent-disclosure").value;
+    }
     return input;
+}
+
+function agentDisclosureLabel(value) {
+  return [...$("agent-disclosure").options].find((option) => option.value === value)?.textContent || "";
 }
 
 function openAgentReview(result, original, revision) {
@@ -834,7 +925,7 @@ function openAgentReview(result, original, revision) {
     const row = node("label", undefined, "import-row");
     const toggle = node("input");
     toggle.type = "checkbox";
-    toggle.checked = entry.decision === "ignore";
+    toggle.checked = entry.decision === "ignore" || (entry.decision === "unsure" && !entry.rule_file);
     toggle.disabled = entry.protected || entry.already_ignored || entry.rule_file;
     const text = node("span");
     const exposure = entry.states.includes("outgoing") || entry.states.includes("release") ? " · 已在待公开内容中" : "";
@@ -846,8 +937,9 @@ function openAgentReview(result, original, revision) {
   }
   if (group.children.length > 1) files.append(group);
   const model = result.model ? result.model + " · " + result.effort : "无需调用模型";
-  $("agent-review-summary").textContent = model + " · " + result.records.length + " 项已检查";
-  $("agent-review-status").textContent = "勾选的建议将写入 .gitignore。已由 Git 忽略的文件和受保护文件会保持忽略。";
+  $("agent-review-summary").textContent = [agentDisclosureLabel(result.disclosure), model, result.records.length + " 项已检查"]
+    .filter(Boolean).join(" · ");
+  $("agent-review-status").textContent = "有疑问的文件默认勾选，可逐项调整。新增忽略规则会列出路径，可在下一步核对。";
   alertLine("agent-review-error");
   state.agentReview = { result, original, revision, selections };
   $("agent-review-dialog").showModal();
@@ -858,7 +950,7 @@ async function prepare(continued = false) {
   if (!view || state.planning) return;
   const revision = state.revision;
   const original = planForm(view);
-  const auditing = !$("agent-ignore-option").hidden && $("ignore-agent-files").checked;
+  const auditing = Boolean(original.agent_disclosure);
   const audit = continued ? state.agentReview : null;
   state.planning = true;
   updateFields();
@@ -870,6 +962,7 @@ async function prepare(continued = false) {
       $("preview-label").textContent = "Codex 正在复核文件…";
       const routing = dashboardModels.saved.files;
       const result = await call("review_agent_files", {repo_id: original.repo_id, branch: original.branch, actions: original.actions,
+        disclosure: original.agent_disclosure,
         ...(routing ? {routing} : {})});
       if (state.revision !== revision) return;
       if (JSON.stringify(original) !== JSON.stringify(planForm(view)) || !$("ignore-agent-files").checked) {
@@ -904,7 +997,7 @@ async function prepare(continued = false) {
   } catch (error) {
     if (state.revision === revision) {
       const id = audit && $("agent-review-dialog").open ? "agent-review-error" : "banner";
-      alertLine(id, message(error), { stage: "预览操作计划", branch: original.branch, actions: original.actions });
+      alertLine(id, error, { stage: "预览操作计划", branch: original.branch, actions: original.actions });
       $(id).scrollIntoView({ block: "nearest" });
     }
   } finally {
@@ -1238,7 +1331,7 @@ function paintJob(job) {
   if (job.error) {
     const error = node("p", undefined, "error");
     const failed = job.steps.find((step) => step.status === "failed");
-    appendCodexRepair(error, job.error, { stage: failed ? "执行 " + (actionNames[failed.action] || failed.action) : "执行记录",
+    appendRepairAction(error, job.error, { stage: failed ? "执行 " + (actionNames[failed.action] || failed.action) : "执行记录",
       branch: job.branch, actions: job.actions, jobId: job.job_id });
     container.append(error);
   }
@@ -1331,7 +1424,7 @@ async function selectJob(id) {
   } catch (error) {
     if (state.jobId === id) {
       const detail = node("p", undefined, "error");
-      appendCodexRepair(detail, message(error), { stage: "读取执行记录", jobId: id });
+      appendRepairAction(detail, error, { stage: "读取执行记录", jobId: id });
       $("job-detail").replaceChildren(detail);
     }
   }
@@ -1354,7 +1447,7 @@ function droppedProjects(transfer) {
   return {paths: paths.map(value => {
     if (!/^file:/i.test(value)) return value;
     const url = new URL(value);
-    if (url.hostname && url.hostname !== "localhost") throw Error("请选择本机文件或文件夹。");
+    if (url.hostname && url.hostname !== "localhost") throw Error(pickerText("localItems"));
     return decodeURIComponent(url.pathname);
   })};
 }
@@ -1364,32 +1457,32 @@ async function chooseProjects(drop = {}) {
   const initializing = $("add-form").hidden;
   const count = (drop.paths || drop.dropped_names)?.length;
   if (count !== undefined && (!count || count > (initializing ? 1 : 50))) {
-    pickStatus(initializing ? "请只拖入一个项目文件夹。" : "请拖入 1 至 50 个文件夹或文件。", true);
+    pickStatus(initializing ? pickerText("dropOne") : pickerText("dropLimit"), true);
     return;
   }
   let scan = false;
   state.importing = true;
   updateImportControls();
-  pickStatus(count ? "正在读取拖入的路径…" : "请在系统选择框中选择项目…");
+  pickStatus(pickerText(count ? "waitDrop" : "waitChooser"));
   try {
     const {paths} = drop.paths ? drop : await call("pick_project_paths", {initializing, ...drop}, true);
     pickStatus();
     if (!paths.length) return;
     if (paths.some(path => !/^(\/|~\/)/.test(path) || /[\0\r\n]/.test(path) || path.length > 2000)) {
-      throw Error("请选择本机文件夹或文件，或粘贴绝对路径。");
+      throw Error(pickerText("localItems"));
     }
     if (initializing) {
       $("repo-init-path").value = paths[0];
       resetInitPreview();
     } else {
       const all = [...new Set([...importPaths(), ...paths])];
-      if (all.length > 50) throw Error("每次最多扫描 50 条路径，请先移除部分路径。");
+      if (all.length > 50) throw Error(pickerText("pathLimit"));
       $("repo-path").value = all.join("\n");
       resetImport();
       scan = true;
     }
   } catch (error) {
-    pickStatus("无法选择项目。" + message(error) + " 也可以手动输入路径。", true);
+    pickStatus(pickerText("pickError", message(error)), true);
   } finally {
     state.importing = false;
     updateImportControls();
@@ -1429,9 +1522,9 @@ function resetInitPreview() {
 function setAddMode(initializing) {
   resetInitPreview();
   pickStatus();
-  $("drop-title").textContent = initializing ? "拖入一个项目文件夹" : "拖入文件夹或文件";
-  $("pick-help").textContent = initializing ? "确认后才会创建 .git" : "可多选，文件按所在目录扫描";
-  $("browse-label").textContent = initializing ? "选择文件夹" : "选择文件或文件夹";
+  $("drop-title").textContent = pickerText(initializing ? "dropFolder" : "dropItems");
+  $("pick-help").textContent = pickerText(initializing ? "initHelp" : "importHelp");
+  $("browse-label").textContent = pickerText(initializing ? "browseFolder" : "browseItems");
   $("show-init").setAttribute("aria-pressed", String(initializing));
   $("show-import").setAttribute("aria-pressed", String(!initializing));
   $("add-form").hidden = initializing;
@@ -1565,6 +1658,7 @@ async function addRepo(event) {
 }
 
 async function init() {
+  setPickerLanguage();
   if (!window.claude?.use) {
     onConnection("请在 Magpie 的私有 Artifact 视图中打开页面。");
     return;
@@ -1694,7 +1788,9 @@ $("select-all-files").addEventListener("click", () => {
 });
 $("preview").addEventListener("click", () => void prepare());
 $("continue-agent-review").addEventListener("click", () => void prepare(true));
-$("ignore-agent-files").addEventListener("change", () => { paintFiles(); updateFields(); savePrefs(); });
+for (const id of ["ignore-agent-files", "agent-disclosure"]) {
+  $(id).addEventListener("change", () => { updateFields(); savePrefs(); });
+}
 $("skip-commit-tests").addEventListener("change", savePrefs);
 $("approve").addEventListener("click", approve);
 $("send-agent").addEventListener("click", sendAgent);

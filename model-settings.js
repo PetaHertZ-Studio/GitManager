@@ -26,8 +26,12 @@ async function askDashboardModel(task, prompt, selection = modelFor(task === "co
   if (selection.model) return call("run_dashboard_model", {
     task, prompt, model: selection.model, effort: selection.effort || "",
   });
-  if (!state.sample?.json) throw Error("Magpie 默认模型不可用，请在「模型设置」选择一个模型。");
-  return state.sample.json(prompt);
+  try {
+    if (!state.sample?.json) throw Error("Magpie 默认模型不可用，请在「模型设置」选择一个模型。");
+    return await state.sample.json(prompt);
+  } catch (error) {
+    throw Object.assign(Error(message(error)), {code: "magpie_request_failed"});
+  }
 }
 
 function modelOptions(select, values, current) {
@@ -101,7 +105,7 @@ async function openModelSettings() {
     $("reset-model-settings").disabled = false;
   } catch (error) {
     $("model-settings-status").textContent = "";
-    alertLine("model-settings-error", message(error));
+    alertLine("model-settings-error", error);
   } finally {
     dashboardModels.loading = false;
     $("refresh-model-catalogue").disabled = false;

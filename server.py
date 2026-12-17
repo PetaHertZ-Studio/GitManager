@@ -61,14 +61,12 @@ def is_private(name):
                for seg in Path(name).parts)
 
 
-def commit_allowed(name, audited=False):
+def commit_allowed(name):
     if agent_review.protected(name):
         return False
     parts = Path(name.casefold()).parts
-    team_agent_text = any(part in (".codex", ".agents") for part in parts) and (
-        any(part in ("skills", "rules", "prompts", "instructions") for part in parts)
-        or parts[-1] in agent_review.AGENT_FILES)
-    return not is_private(name) or (audited and team_agent_text)
+    team_agent_text = bool({".codex", ".agents"}.intersection(parts)) and agent_review.project_agent_document(parts)
+    return not is_private(name) or team_agent_text
 
 
 class Store:
@@ -141,7 +139,7 @@ class Store:
     def list_repositories(self):
         with self.connect() as db:
             items = db.execute("SELECT data FROM repository ORDER BY id != 'whiskymac', rowid").fetchall()
-        return {"repositories": [decode(r["data"]) for r in items]}
+        return {"repositories": [decode(r["data"]) for r in items], "system_language": project_import.system_language()}
 
     def rename_repository(self, repo_id, label):
         label = label.strip()
@@ -486,8 +484,7 @@ class Store:
         if not selected:
             raise repo.Problem("仓库没有可用的本地分支或工作树。")
         target_path = selected["path"]
-        changes = [dict(change, commit_allowed=commit_allowed(change["path"]),
-                        commit_allowed_with_review=commit_allowed(change["path"], audited=True))
+        changes = [dict(change, commit_allowed=commit_allowed(change["path"]))
                    for change in repo.read_changes(target_path)]
         version, source = "", ""
         if selected["sha"]:
@@ -540,10 +537,10 @@ class Store:
             raise repo.Problem("请先完成初始提交，再生成发布说明。")
         return repo.release_notes(entry["path"], item["sha"], version[:48])
 
-    def commit_snapshot(self, item, files, audited=False):
+    def commit_snapshot(self, item, files):
         if not item["path"]:
             raise repo.Problem("提交前需要该分支的已检出工作树。")
-        if not isinstance(files, list) or any(not isinstance(f, str) or not commit_allowed(f, audited) for f in files):
+        if not isinstance(files, list) or any(not isinstance(f, str) or not commit_allowed(f) for f in files):
             raise repo.Problem("请选择可以提交的文件。凭据和 Agent 私有路径不可提交。")
         return repo.commit_snapshot(item["path"], files)
 
@@ -554,14 +551,14 @@ class Store:
         refs = repo.remote_refs(entry["path"], target["url"], target["ref"])
         return dict(target, before=refs.get(target["ref"]))
 
-    def review_agent_files(self, repo_id, branch, actions, routing=None):
+    def review_agent_files(self, repo_id, branch, actions, routing=None, disclosure=agent_review.DEFAULT_DISCLOSURE):
         if not actions or any(action not in ACTIONS for action in actions) or not {"commit", "push", "release"}.intersection(actions):
             raise repo.Problem("请选择提交、推送或发布。")
         entry = self.repository(repo_id)
         selected = repo.select_branch(entry, branch)
         remote = self.audit_remote(entry, selected, actions)
         before = remote["before"] if remote else None
-        result = agent_review.review(entry["path"], selected, actions, before, routing)
+        result = agent_review.review(entry["path"], selected, actions, before, routing, disclosure)
         audit_id = self.save_review("agent", {"repo_id": repo_id, "branch": selected, "actions": sorted(actions),
                                                "remote": remote, **result})
         return {"review_id": audit_id, **result}
@@ -584,8 +581,11 @@ class Store:
         return {"branch": branch, "checked_out": True, "change_count": len(changes), "changes": safe_changes[:40],
                 "tracked_despite_ignore": safe_tracked[:24], "ignore_rules": "\n".join(public_rules)[:3500]}
 
-    def prepare_agent_ignore(self, entry, branch, plan, review_id, paths):
+    def prepare_agent_ignore(self, entry, branch, plan, review_id, paths, disclosure):
         audit = self.read_review(review_id, "agent")
+        reviewed_disclosure = audit.get("disclosure", agent_review.DEFAULT_DISCLOSURE)
+        if disclosure and disclosure != reviewed_disclosure:
+            raise repo.Problem("披露档位已变化，请重新复核 Agent 文件。")
         actions = plan["actions"]
         remote = self.audit_remote(entry, branch, actions)
         before = remote["before"] if remote else None
@@ -609,6 +609,7 @@ class Store:
         if content != existing and "build" in actions:
             raise repo.Problem("请先执行 .gitignore 变更，再预览构建，以便重新冻结打包快照。")
         plan["agent_ignore"] = {"paths": sorted(excluded), "model": audit["model"], "effort": audit["effort"],
+                                "disclosure": reviewed_disclosure,
                                 "token": audit["token"], "remote": remote, "rules": rules,
                                 "content": content if content != existing else None}
         return excluded
@@ -630,7 +631,7 @@ class Store:
             audit = self.read_review(ignore_review, "agent")
             if audit["repo_id"] != repo_id or audit["branch"] != item or "commit" not in audit["actions"]:
                 raise repo.Problem("提交文案与 Agent 文件审核不匹配。")
-        snapshot = self.commit_snapshot(item, files, bool(ignore_review))
+        snapshot = self.commit_snapshot(item, files)
         sample = snapshot["files"][:80]
         raw = repo.git(item["path"], "diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames",
                        item["sha"], "--", *(row[0] for row in sample)) if item["sha"] else ""
@@ -644,7 +645,7 @@ class Store:
 
     def prepare(self, repo_id, branch, actions, files=None, message="", channel="stable", version="", build_number=0,
                 distribution=False, notes="", description=None, coauthors=None, commit_context="", release_mode="publish",
-                ignore_review="", ignored_paths=None, skip_commit_tests=False):
+                ignore_review="", ignored_paths=None, skip_commit_tests=False, agent_disclosure=""):
         if not isinstance(actions, list) or not actions or any(a not in ACTIONS for a in actions) or len(actions) != len(set(actions)):
             raise repo.Problem("请选择至少一项操作。")
         if skip_commit_tests and "commit" not in actions:
@@ -659,7 +660,9 @@ class Store:
             raise repo.Problem("请先完成初始提交。若已配置空远程分支，可以同时勾选 Commit 和 Push。")
         plan = {"repository": entry["label"], "repo_id": repo_id, "branch": item, "actions": actions,
                 "channel": channel, "version": version, "notes": notes}
-        excluded = self.prepare_agent_ignore(entry, item, plan, ignore_review, ignored_paths or []) if ignore_review else set()
+        if agent_disclosure and not ignore_review:
+            raise repo.Problem("请先按所选档位复核 Agent 文件。")
+        excluded = self.prepare_agent_ignore(entry, item, plan, ignore_review, ignored_paths or [], agent_disclosure) if ignore_review else set()
         whisky = entry["profile"] == "whiskymac"
         releasing = "release" in actions
         if "build" in actions or (releasing and whisky):
@@ -678,7 +681,7 @@ class Store:
             ignore = plan.get("agent_ignore")
             add_rule_file = bool(ignore and ignore["content"] is not None and
                                  (".gitignore" in files or not any(change["path"] == ".gitignore" for change in repo.read_changes(item["path"]))))
-            snapshot = self.commit_snapshot(item, files, bool(ignore)) if files or not add_rule_file else None
+            snapshot = self.commit_snapshot(item, files) if files or not add_rule_file else None
             if commit_context and commit_context != repo.fingerprint([item["sha"], snapshot["digest"]]):
                 raise repo.Problem("生成文案期间选定改动或暂存区已变化，请重新预览。")
             plan["commit"] = {"snapshot": snapshot, "message": commit_metadata.format_message(message, description, coauthors)}
@@ -865,7 +868,7 @@ class Store:
             ignore = plan.get("agent_ignore")
             if "commit" in plan:
                 approved = plan["commit"]["snapshot"]
-                if approved and self.commit_snapshot(branch, [f[0] for f in approved["files"]], bool(ignore))["digest"] != approved["digest"]:
+                if approved and self.commit_snapshot(branch, [f[0] for f in approved["files"]])["digest"] != approved["digest"]:
                     raise repo.Problem("所选文件或暂存区已变化，请重新预览。")
             if ignore:
                 remote = self.audit_remote(entry, branch, plan["actions"])
@@ -896,7 +899,7 @@ class Store:
                     snapshot = plan["commit"]["snapshot"]
                     if ignore and ignore["commit_rules"]:
                         prior = {name: (status, contents) for name, status, contents in snapshot["files"]} if snapshot else {}
-                        snapshot = self.commit_snapshot(branch, sorted(prior.keys() | {".gitignore"}), audited=True)
+                        snapshot = self.commit_snapshot(branch, sorted(prior.keys() | {".gitignore"}))
                         if any(list(prior[name][1]) != list(contents) or prior[name][0] != status
                                for name, status, contents in snapshot["files"] if name != ".gitignore"):
                             raise repo.Problem("写入 .gitignore 后，其他提交文件发生了变化，请重新预览。")
@@ -976,7 +979,8 @@ def tool(name, description, props, required=(), read=False):
             "inputSchema": {"type": "object", "properties": props, "required": list(required), "additionalProperties": False},
             "annotations": {"readOnlyHint": read, "idempotentHint": read or name in ("start_job", "remove_repository"),
                             "openWorldHint": name not in ("list_repositories", "list_jobs", "get_job", "pick_project_paths",
-                                                         "rename_repository", "preview_repository_removal", "remove_repository")}}
+                                                         "rename_repository", "preview_repository_removal", "remove_repository",
+                                                         "open_magpie")}}
 
 
 TOOLS = [
@@ -1009,8 +1013,9 @@ TOOLS = [
     tool("import_projects", "Register only the repositories explicitly selected from an import preview.",
          {"review_id": STRING, "paths": STRINGS, "label": STRING}, ("review_id", "paths")),
     tool("review_agent_files", "Review local and outbound file metadata and bounded excerpts using a configured Codex model.",
-         {"repo_id": STRING, "branch": STRING, "actions": STRINGS, "routing": OBJECT}, ("repo_id", "branch", "actions")),
+         {"repo_id": STRING, "branch": STRING, "actions": STRINGS, "routing": OBJECT, "disclosure": STRING}, ("repo_id", "branch", "actions")),
     tool("list_dashboard_models", "List Magpie models and supported reasoning efforts for the dashboard.", {}, read=True),
+    tool("open_magpie", "Open the installed local Magpie app on the user's click.", {}),
     tool("run_dashboard_model", "Ask the selected Magpie model for structured Git advice or text, without executing model output.",
          {"task": STRING, "model": STRING, "effort": STRING, "prompt": STRING}, ("task", "model", "effort", "prompt")),
     tool("git_diagnostic_context", "Read a bounded diagnostic snapshot of the selected Git worktree.",
@@ -1039,7 +1044,7 @@ TOOLS = [
         "repo_id": STRING, "branch": STRING, "actions": STRINGS, "files": STRINGS, "message": STRING,
         "channel": STRING, "version": STRING, "build_number": INTEGER, "distribution": BOOLEAN, "notes": STRING,
         "description": STRING, "coauthors": STRINGS, "commit_context": STRING, "release_mode": STRING,
-        "ignore_review": STRING, "ignored_paths": STRINGS, "skip_commit_tests": BOOLEAN,
+        "ignore_review": STRING, "ignored_paths": STRINGS, "skip_commit_tests": BOOLEAN, "agent_disclosure": STRING,
     }, ("repo_id", "branch", "actions")),
     tool("confirm_plan", "Authorize a reviewed GUI plan and return a short-lived launch ticket.",
          {"job_id": STRING, "digest": STRING, "confirm_push": BOOLEAN, "confirm_release": BOOLEAN, "resume": BOOLEAN}, ("job_id", "digest")),
@@ -1065,6 +1070,7 @@ def serve(store, agent_only):
         "create_github_remote": store.create_github_remote,
         "review_agent_files": store.review_agent_files,
         "list_dashboard_models": model_gateway.settings_catalogue, "run_dashboard_model": model_gateway.generate_for_task,
+        "open_magpie": model_gateway.open_magpie,
         "git_diagnostic_context": store.git_diagnostic_context,
         "inspect_repository": store.inspect, "repository_sync": store.repository_sync, "preview_notes": store.preview_notes,
         "describe_commit_selection": store.describe_commit_selection, "resolve_coauthor": commit_metadata.coauthor,
@@ -1106,7 +1112,10 @@ def serve(store, agent_only):
                     result = handlers[name](**arguments)
                     response["result"] = {"content": [{"type": "text", "text": encode(result)}], "structuredContent": result}
                 except Exception as exc:
-                    response["result"] = {"isError": True, "content": [{"type": "text", "text": repo.safe_error(exc)}]}
+                    detail = repo.safe_error(exc)
+                    response["result"] = {"isError": True, "content": [{"type": "text", "text": detail}]}
+                    if isinstance(exc, model_gateway.MagpieRequestError):
+                        response["result"]["structuredContent"] = {"code": "magpie_request_failed", "message": detail}
             else:
                 response["error"] = {"code": -32601, "message": "Method not found"}
         except (ValueError, AttributeError, TypeError):

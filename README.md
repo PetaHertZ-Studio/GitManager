@@ -117,6 +117,8 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 1. 在看板选好**目标分支**，打开「分支整合」，选择本地或远程的**来源分支**，点击「拉取并分析」。
 2. 对照共同祖先、目标分支、来源分支和 Git 初步结果。可选择一方、手动编辑，或填写处理要求后让 AI 提出建议。
+   冲突较多时，可以用「全部保留目标分支」或「全部保留来源分支」批量填入选择，再逐项调整。
+   也可以直接点「交给 Codex 处理整合」。看板会把目标分支、来源分支和处理要求发送到当前 Codex 聊天，让它自动处理可判断的冲突，只在需要业务取舍时提问。
 3. 在「结果保存到」选择「新建本地审阅分支」，点击「预览整合结果」，审核后执行。也可以直接应用到已检出且没有未提交改动的本地目标分支。两种方式都不会自动推送。
 
 ### 从发布说明到 GitHub Release
@@ -149,7 +151,7 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 ### 复核可能被提交的 Agent 文件
 
-准备提交、推送或发布时，可勾选「AI 检查并忽略 Agent 文件」。点「预览计划」后逐项检查建议，调整勾选范围，再点「预览规则与操作计划」核对 `.gitignore` 变更。已跟踪的文件还需要单独检查跟踪状态。
+准备提交、推送或发布时，可勾选「AI 检查并忽略 Agent 文件」，然后选择完全不披露、少量痕迹、部分文档或大部分内容。档位按仓库保存。关闭开关时跳过 AI 复核。点「预览计划」后可逐项调整，再核对新增的 `.gitignore` 规则及其中的路径名称。已跟踪的文件还需要单独检查跟踪状态。
 
 ### 排查 Git 报错
 
@@ -203,6 +205,7 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
 
 - `style.css`
 - `dashboard.js`
+- `file-picker-language.js`
 - `integration-ui.js`
 - `special-git.js`
 - `model-settings.js`
@@ -228,11 +231,11 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
     "servers": [{
       "server": "git-dashboard",
       "tools": [
-        "list_repositories", "pick_project_paths", "preview_project_import", "import_projects",
+        "list_repositories", "register_repository", "pick_project_paths", "preview_project_import", "import_projects",
         "rename_repository", "preview_repository_removal", "remove_repository",
         "preview_repository_init", "initialize_repository", "inspect_repository", "repository_sync",
         "preview_remote_add", "add_remote", "list_github_remote_owners", "preview_github_remote", "create_github_remote",
-        "review_agent_files", "list_dashboard_models", "run_dashboard_model", "git_diagnostic_context",
+        "review_agent_files", "list_dashboard_models", "run_dashboard_model", "open_magpie", "git_diagnostic_context",
         "preview_notes", "describe_commit_selection", "commit_prompt_context",
         "resolve_coauthor", "integration_sources", "analyze_integration",
         "integration_file", "preview_integration", "prepare_plan", "confirm_plan",

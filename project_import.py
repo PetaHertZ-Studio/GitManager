@@ -2,12 +2,26 @@
 from pathlib import Path
 import json
 import os
+import re
+import subprocess
 import sys
 import unicodedata
 
 import repository as repo
 
 SKIP = {".git", ".build", ".codex", ".agents", "node_modules", "vendor", ".venv", "build", "dist"}
+
+
+def system_language():
+    if sys.platform != "darwin":
+        return ""
+    try:
+        result = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLanguages"], capture_output=True,
+                                text=True, timeout=1, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    match = re.match(r'\(\s*"?([a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*)"?', result.stdout)
+    return match[1] if result.returncode == 0 and match else ""
 
 
 def local_directory(value, *, allow_file=False):
@@ -28,6 +42,11 @@ _CHOOSE = """
 ObjC.import('AppKit');
 function run(argv) {
     const single = argv[0] === 'init';
+    const preferred = $.NSLocale.preferredLanguages;
+    const language = (argv[2] || (Number(preferred.count) ? ObjC.unwrap(preferred.objectAtIndex(0)) : 'en'))
+        .toLowerCase().replace(/_/g, '-');
+    const chinese = /^zh(?:-|$)/.test(language);
+    const traditional = chinese && (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(language));
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
     const panel = $.NSOpenPanel.openPanel;
@@ -35,13 +54,19 @@ function run(argv) {
     panel.canChooseFiles = !single;
     panel.allowsMultipleSelection = !single;
     panel.canCreateDirectories = false;
-    panel.prompt = '选择';
-    panel.message = (argv[1] === 'retry' ? '未能确认拖入的路径，请在这里重新选择。' : '') +
-        (single ? '选择要初始化 Git 的项目文件夹。' : '选择仓库、上级文件夹或项目内的文件，可多选。');
+    panel.prompt = traditional ? '選擇' : chinese ? '选择' : 'Choose';
+    panel.message = (argv[1] !== 'retry' ? '' : traditional ? '無法確認拖入的路徑，請在這裡重新選擇。'
+        : chinese ? '未能确认拖入的路径，请在这里重新选择。' : 'Choose the dropped items again here. ') +
+        (single ? (traditional ? '選擇要初始化 Git 的專案資料夾。'
+            : chinese ? '选择要初始化 Git 的项目文件夹。' : 'Choose the project folder to initialize with Git.')
+          : (traditional ? '選擇儲存庫、上層資料夾或專案內的檔案，可複選。'
+            : chinese ? '选择仓库、上级文件夹或项目内的文件，可多选。'
+              : 'Choose repositories, parent folders, or files inside projects. You can select multiple items.'));
     app.activateIgnoringOtherApps(true);
     const result = Number(panel.runModal);
     if (result === 0) return '[]';
-    if (result !== 1) throw Error('系统选择框已中止，请重试。');
+    if (result !== 1) throw Error(traditional ? '系統選擇視窗已中止，請重試。'
+        : chinese ? '系统选择框已中止，请重试。' : 'The system file chooser was interrupted. Try again.');
     const paths = [];
     for (let i = 0; i < panel.URLs.count; i++) {
         paths.push(ObjC.unwrap(panel.URLs.objectAtIndex(i).path));
@@ -99,8 +124,8 @@ def pick_project_paths(initializing=False, dropped_names=None):
         if sorted(unicodedata.normalize("NFC", Path(p).name) for p in paths) != expected:
             paths = []
     if not paths:
-        paths = _mac_paths(_CHOOSE, "init" if initializing else "import",
-                           "retry" if dropped_names else "choose", timeout=180)
+        paths = _mac_paths(_CHOOSE, "init" if initializing else "import", "retry" if dropped_names else "choose",
+                           system_language(), timeout=180)
     if len(paths) > limit:
         raise repo.Problem("初始化只能选择一个文件夹。" if initializing else "一次最多选择 50 项。")
     directories = []

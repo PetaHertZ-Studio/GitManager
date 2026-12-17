@@ -214,7 +214,9 @@ async function diagnoseSpecialGit() {
     followReply = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 24;
     appendChatMessage(reply, true);
   } catch (error) {
-    if (turns === specialGit.turns) alertLine("special-git-error", readableError(message(error)));
+    if (turns === specialGit.turns) {
+      alertLine("special-git-error", isMagpieRequestError(error) ? error : readableError(message(error)));
+    }
   } finally {
     if (turns === specialGit.turns) {
       specialGit.diagnosing = false;
@@ -235,13 +237,36 @@ async function diagnoseSpecialGit() {
   }
 }
 
-function appendCodexRepair(element, error, details) {
-  const context = gitSpecialContext({...details, error});
-  const text = node("span", error);
-  const button = node("button", "请 Codex 介入修复", "button quiet");
+function isMagpieRequestError(error) {
+  const legacy = /无法完成 [\w./:+-]+ 的请求。|本机模型 [\w./:+-]+ 返回 HTTP \d{3}。|未找到 Codex 已配置的本机 Magpie 网关。|Magpie 暂未列出可用模型。|Magpie 当前未提供所选模型 /;
+  return [error, error?.cause].some(value => value && (
+    value.code === "magpie_request_failed" || value.result?.structuredContent?.code === "magpie_request_failed" ||
+    legacy.test(message(value))));
+}
+
+function appendRepairAction(element, error, details) {
+  const diagnostic = isMagpieRequestError(error);
+  const original = readableError(message(error));
+  const text = node("span", original);
+  const button = node("button", diagnostic ? "在 Magpie 中排查问题" : "请 Codex 介入修复", "button quiet");
   button.type = "button";
-  button.setAttribute("data-comment-target", "");
-  button.addEventListener("click", () => openSpecialGit(context, button));
+  if (diagnostic) {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      text.textContent = original;
+      try {
+        await call("open_magpie");
+      } catch (failure) {
+        text.textContent = original + "\n无法自动打开 Magpie。 " + readableError(message(failure));
+      } finally {
+        button.disabled = false;
+      }
+    });
+  } else {
+    const context = gitSpecialContext({...details, error: original});
+    button.setAttribute("data-comment-target", "");
+    button.addEventListener("click", () => openSpecialGit(context, button));
+  }
   element.classList.add("repair-error");
   element.replaceChildren(text, button);
 }

@@ -1,5 +1,7 @@
 """Acceptance checks against throwaway repositories and simulated GitHub releases."""
 from pathlib import Path
+from contextlib import redirect_stdout
+import io
 import json
 import os
 import subprocess
@@ -15,7 +17,7 @@ import delivery
 import model_gateway
 import project_import
 import repository as git
-from server import APPROVAL_SECONDS, Store
+from server import APPROVAL_SECONDS, Store, serve
 
 
 class DashboardTests(unittest.TestCase):
@@ -261,7 +263,7 @@ class DashboardTests(unittest.TestCase):
         self.store.add_remote(preview_remote["review_id"])
         (root / "README.md").write_text("Project readme\n")
         (root / "AGENTS.md").write_text("Local assistant instructions\n")
-        with patch("agent_review.gateway_review", side_effect=lambda model, effort, rows: [
+        with patch("agent_review.gateway_review", side_effect=lambda model, effort, rows, disclosure: [
             {"id": row["id"], "decision": "ignore" if row["path"] == "AGENTS.md" else "keep", "reason": "review"}
             for row in rows
         ]):
@@ -732,9 +734,10 @@ class DashboardTests(unittest.TestCase):
         (self.source / "tracked").write_text("normal changes")
         received = []
 
-        def model(name, effort, rows):
+        def model(name, effort, rows, disclosure):
             received.extend(rows)
             self.assertEqual((name, effort), ("codex/gpt-6.1-sol", "high"))
+            self.assertEqual(disclosure, "documents")
             return [{"id": row["id"], "decision": "ignore" if "Assistant" in row["excerpt"] or "AI-only" in row["excerpt"] else "keep",
                      "reason": "content-based choice"} for row in rows]
 
@@ -762,7 +765,7 @@ class DashboardTests(unittest.TestCase):
         self.git("rm", "team-notes.md")
         self.git("commit", "-m", "Remove work notes")
 
-        def classify(model, effort, rows):
+        def classify(model, effort, rows, disclosure):
             return [{"id": row["id"], "decision": "ignore", "reason": "private notes"} for row in rows]
 
         with patch("agent_review.gateway_review", side_effect=classify):
@@ -771,6 +774,41 @@ class DashboardTests(unittest.TestCase):
             self.prepare(["push"], ignore_review=check["review_id"], ignored_paths=["team-notes.md"])
         opted_in = self.prepare(["push"], ignore_review=check["review_id"], ignored_paths=[])
         self.assertFalse(opted_in["plan"]["agent_ignore"]["paths"])
+
+    def test_agent_disclosure_is_applied_to_review_and_frozen_plan(self):
+        (self.source / "AGENTS.md").write_text("Internal assistant instructions")
+        private = self.source / ".codex"
+        (private / "prompts").mkdir(parents=True)
+        (private / "prompts" / "draft.md").write_text("Example coding prompt")
+        (private / "credentials.json").write_text("fixture private")
+        (self.source / "tracked").write_text("ordinary change")
+        with patch("model_gateway.generate") as model:
+            def classify(name, effort, instructions, data, *_):
+                rows = json.loads(data)
+                return {"files": [{"id": row["id"], "decision": "keep", "reason": "fixture"} for row in rows]}
+
+            model.side_effect = classify
+            for level, guidance in agent_review.DISCLOSURE.items():
+                with self.subTest(level=level):
+                    audit = self.store.review_agent_files(self.id, "main", ["commit"], disclosure=level)
+                    records = {row["path"]: row for row in audit["records"]}
+                    self.assertEqual(audit["disclosure"], level)
+                    self.assertIn(guidance, model.call_args.args[2])
+                    self.assertEqual(records["AGENTS.md"]["decision"], "ignore" if level == "none" else "keep")
+                    self.assertEqual(records[".codex/prompts/draft.md"]["decision"], "ignore" if level == "none" else "keep")
+                    self.assertTrue(records[".codex/credentials.json"]["protected"])
+                    self.assertNotIn("credentials.json", model.call_args.args[3])
+                    if level == "none":
+                        self.assertNotIn("AGENTS.md", model.call_args.args[3])
+                    plan = self.prepare(["commit"], files=["tracked"], message="Update tracked",
+                                        ignore_review=audit["review_id"], agent_disclosure=level,
+                                        ignored_paths=["AGENTS.md"] if level == "none" else [])
+                    self.assertEqual(plan["plan"]["agent_ignore"]["disclosure"], level)
+            with self.assertRaisesRegex(git.Problem, "披露档位已变化"):
+                self.prepare(["commit"], files=["tracked"], message="Update tracked",
+                             ignore_review=audit["review_id"], agent_disclosure="none")
+        unrestricted = self.prepare(["commit"], files=["AGENTS.md", ".codex/prompts/draft.md"], message="Publish guidelines")
+        self.assertNotIn("agent_ignore", unrestricted["plan"])
 
     def test_file_review_model_by_size_and_effort_by_project_complexity(self):
         names = ["fixtures/small", "fixtures/medium", "fixtures/large"]
@@ -795,9 +833,31 @@ class DashboardTests(unittest.TestCase):
                 model_gateway.generate_for_task("commit", "fixtures/sol", "ultra", "fixture")
             self.assertEqual(call_model.call_count, 1)
 
+    def test_magpie_request_error_can_open_only_the_native_magpie_app(self):
+        commands = [
+            ("run_dashboard_model", {"task": "commit", "model": "fixture/model", "effort": "", "prompt": "fixture"}),
+            ("open_magpie", {"path": "/tmp/other-app"}),
+            ("open_magpie", {}),
+        ]
+        requests = [json.dumps({"jsonrpc": "2.0", "id": index, "method": "tools/call",
+                                "params": {"name": name, "arguments": args}})
+                    for index, (name, args) in enumerate(commands)]
+        output = io.StringIO()
+        with patch("server.sys.stdin", requests), redirect_stdout(output), patch("model_gateway.sys.platform", "darwin"), \
+                patch("model_gateway.generate_for_task", side_effect=model_gateway.MagpieRequestError("fixture failure")), \
+                patch("model_gateway.repo.run") as launch:
+            serve(self.store, False)
+        failed_model, invalid_launch, success = [json.loads(line)["result"] for line in output.getvalue().splitlines()]
+        self.assertTrue(failed_model["isError"])
+        self.assertEqual(failed_model["structuredContent"], {"code": "magpie_request_failed", "message": "fixture failure"})
+        self.assertTrue(invalid_launch["isError"])
+        self.assertEqual(success["structuredContent"], {"opened": True})
+        launch.assert_called_once_with(["/usr/bin/open", "-b", "com.yetone.magpie"], timeout=10)
+
     @patch("project_import.sys.platform", "darwin")
+    @patch("project_import.system_language", return_value="en-US")
     @patch("project_import._mac_paths")
-    def test_project_picker_and_file_import(self, native):
+    def test_project_picker_and_file_import(self, native, language):
         folder = self.directory / "新 项目"
         folder.mkdir()
         git.git(folder, "init", "--initial-branch=main")
@@ -806,15 +866,16 @@ class DashboardTests(unittest.TestCase):
         native.return_value = [str(readme), str(folder), str(self.source)]
         result = project_import.pick_project_paths()
         self.assertEqual(result["paths"], [str(folder), str(self.source)])
-        native.assert_called_once_with(project_import._CHOOSE, "import", "choose", timeout=180)
+        native.assert_called_once_with(project_import._CHOOSE, "import", "choose", "en-US", timeout=180)
         preview = self.store.preview_project_import([str(readme), str(folder)])
         self.assertEqual([p["path"] for p in preview["candidates"]], [str(folder)])
         self.assertEqual(len(self.store.list_repositories()["repositories"]), 1)
         self.assertEqual(readme.read_text(), "unchanged")
 
     @patch("project_import.sys.platform", "darwin")
+    @patch("project_import.system_language", return_value="zh-Hant-HK")
     @patch("project_import._mac_paths")
-    def test_finder_drop_matches_all_item_names_or_opens_picker(self, native):
+    def test_finder_drop_matches_all_item_names_or_opens_picker(self, native, language):
         folder = self.directory / "café"
         folder.mkdir()
         native.return_value = [str(self.source), str(folder)]
@@ -823,9 +884,9 @@ class DashboardTests(unittest.TestCase):
         native.assert_called_once_with(project_import._DROPPED, "2", timeout=4)
         native.side_effect = [[str(folder), str(self.source)], [], git.Problem("drag expired"), [str(folder)]]
         self.assertEqual(project_import.pick_project_paths(dropped_names=["repo", "repo"]), {"paths": []})
-        native.assert_called_with(project_import._CHOOSE, "import", "retry", timeout=180)
+        native.assert_called_with(project_import._CHOOSE, "import", "retry", "zh-Hant-HK", timeout=180)
         self.assertEqual(project_import.pick_project_paths(True, ["café"])["paths"], [str(folder)])
-        native.assert_called_with(project_import._CHOOSE, "init", "retry", timeout=180)
+        native.assert_called_with(project_import._CHOOSE, "init", "retry", "zh-Hant-HK", timeout=180)
         self.assertFalse((folder / ".git").exists())
 
     @patch("project_import.sys.platform", "darwin")
@@ -879,8 +940,9 @@ class DashboardTests(unittest.TestCase):
             self.store.preview_project_import([str(self.source)], mode="codex")
 
     def test_new_store_does_not_seed_repositories(self):
-        with patch("server.WHISKY", self.source):
-            self.assertEqual(Store(self.directory / "fresh").list_repositories(), {"repositories": []})
+        with patch("server.WHISKY", self.source), patch.object(project_import, "system_language", return_value="zh-Hans-AU"):
+            self.assertEqual(Store(self.directory / "fresh").list_repositories(),
+                             {"repositories": [], "system_language": "zh-Hans-AU"})
 
     def test_distinct_main_and_beta_repositories_keep_distinct_registrations(self):
         primary, beta = self.directory / "main", self.directory / "beta"

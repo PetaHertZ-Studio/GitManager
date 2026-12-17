@@ -8,6 +8,7 @@
   <link rel="icon" type="image/png" sizes="256x256" href="icons/git-management.png">
   <link rel="apple-touch-icon" href="icons/git-management.png">
   <link rel="stylesheet" href="style.css">
+  <script src="file-picker-language.js" defer></script>
   <script src="dashboard.js" defer></script>
   <script src="integration-ui.js" defer></script>
   <script src="special-git.js" defer></script>
@@ -82,7 +83,7 @@
           <button class="button" id="manage-repo" type="button" aria-haspopup="dialog" aria-controls="manage-repo-dialog">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 4 4 4m-12 8 4-1L21 6a2.8 2.8 0 0 0-4-4L8 11Z"/></svg>管理仓库
           </button>
-          <button class="button tonal" id="open-integration" type="button" disabled>
+          <button class="button tonal" id="open-integration" type="button" data-comment-target disabled>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10m12 0v-1c0-5-12-2-12-9"/><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="19" r="2.4"/></svg>分支整合
           </button>
           <button class="button" id="open-special-git" aria-haspopup="dialog" aria-controls="special-git-dialog" type="button" data-comment-target disabled>
@@ -147,7 +148,15 @@
           </fieldset>
           <div id="agent-ignore-option" hidden>
             <label class="choice-field"><input type="checkbox" id="ignore-agent-files"><span>AI 检查并忽略 Agent 文件</span></label>
-            <p class="fine">预览时由 Codex 读取候选文本，你可以逐项审核忽略建议和 .gitignore 变更。</p>
+            <label id="agent-disclosure-field" hidden>Agent 文件披露档位
+              <select id="agent-disclosure" aria-describedby="agent-disclosure-hint">
+                <option value="none">1 · 完全不披露 Agent 文件</option>
+                <option value="minimal">2 · 仅允许少量痕迹</option>
+                <option value="documents" selected>3 · 允许部分相关文档</option>
+                <option value="most">4 · 允许大部分内容</option>
+              </select>
+            </label>
+            <p id="agent-disclosure-hint" class="fine">允许 Agent 文件，跳过 AI 复核。</p>
           </div>
           <footer class="panel-foot">
             <button type="button" class="button primary" id="preview" aria-describedby="preview-hint" disabled>
@@ -161,8 +170,8 @@
         <div class="plan-content">
           <section id="files-details" aria-labelledby="files-title" hidden>
             <header class="panel-head">
-              <h2 id="files-title">文件变更</h2>
-              <button id="choose-files" class="button quiet" type="button">选择提交文件</button>
+              <h2 id="files-title" data-picker-text="changes">文件变更</h2>
+              <button id="choose-files" class="button quiet" data-picker-text="chooseCommit" type="button">选择提交文件</button>
               <div class="file-actions" id="file-actions" hidden>
                 <span id="file-selection-summary" class="fine" aria-live="polite"></span>
                 <button id="select-all-files" class="button quiet" type="button" aria-controls="files">全选</button>
@@ -171,14 +180,14 @@
             <div id="file-browser">
               <label class="file-search">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
-                <input type="search" id="file-filter" aria-label="筛选文件路径" placeholder="筛选文件路径" aria-controls="files" autocomplete="off" spellcheck="false">
+                <input type="search" id="file-filter" aria-label="筛选文件路径" placeholder="筛选文件路径" data-picker-label="filter" aria-controls="files" autocomplete="off" spellcheck="false">
                 <span id="file-matches" class="fine" aria-live="polite"></span>
               </label>
-              <div class="file-columns" aria-hidden="true"><span>文件路径</span><span>暂存区</span><span>工作区</span></div>
+              <div class="file-columns" aria-hidden="true"><span data-picker-text="path">文件路径</span><span data-picker-text="index">暂存区</span><span data-picker-text="worktree">工作区</span></div>
               <fieldset id="files" class="files" aria-labelledby="files-title" disabled></fieldset>
-              <p id="no-file-match" class="fine" role="status" hidden>没有匹配的文件</p>
+              <p id="no-file-match" class="fine" data-picker-text="noMatch" role="status" hidden>没有匹配的文件</p>
               <button id="show-all-files" class="button quiet" type="button" hidden></button>
-              <p id="file-warning" class="fine" hidden>按工作树中的完整文件提交，包含同一文件的未暂存改动。</p>
+              <p id="file-warning" class="fine" data-picker-text="completeFile" hidden>按工作树中的完整文件提交，包含同一文件的未暂存改动。</p>
             </div>
             <div id="worktree-empty" hidden>
               <svg viewBox="0 0 148 54" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -394,18 +403,18 @@
   </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
-    <header class="dialog-head"><h2 id="add-title">添加项目</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="add-dialog" id="close-add-project"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
-    <div class="add-modes" role="group" aria-label="添加项目方式">
-      <button type="button" class="button" id="show-import" aria-pressed="true" aria-controls="add-form">导入已有仓库</button>
-      <button type="button" class="button" id="show-init" aria-pressed="false" aria-controls="repository-init-form">初始化仓库</button>
+    <header class="dialog-head"><h2 id="add-title" data-picker-text="addProject">添加项目</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="add-dialog" id="close-add-project" data-picker-label="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="add-modes" role="group" aria-label="添加项目方式" data-picker-label="addMode">
+      <button type="button" class="button" id="show-import" data-picker-text="import" aria-pressed="true" aria-controls="add-form">导入已有仓库</button>
+      <button type="button" class="button" id="show-init" data-picker-text="init" aria-pressed="false" aria-controls="repository-init-form">初始化仓库</button>
     </div>
     <button id="pick-project" type="button" aria-describedby="pick-help">
       <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
       <span class="drop-copy">
-        <strong id="drop-title">拖入文件夹或文件</strong>
-        <small id="pick-help">可多选，文件按所在目录扫描</small>
+        <strong id="drop-title" data-picker-text="dropItems">拖入文件夹或文件</strong>
+        <small id="pick-help" data-picker-text="importHelp">可多选，文件按所在目录扫描</small>
       </span>
-      <span class="browse" id="browse-label">选择文件或文件夹</span>
+      <span class="browse" id="browse-label" data-picker-text="browseItems">选择文件或文件夹</span>
     </button>
     <p class="fine" id="pick-status" role="status" hidden></p>
     <form id="add-form">
@@ -571,11 +580,24 @@
         <label>来源分支<select id="integration-source"></select></label>
       </div>
       <label>处理要求<textarea id="integration-requirements" rows="3" maxlength="2500" placeholder="例如：支付逻辑采用 main，保留目标分支的引导和测试。"></textarea></label>
-      <div class="note-actions"><button id="analyze-integration" class="button" type="button">拉取并分析</button><span class="fine" id="integration-status" role="status"></span></div>
+      <div class="note-actions integration-start-actions">
+        <button id="analyze-integration" class="button" type="button">拉取并分析</button>
+        <button id="integration-send-codex" class="button tonal" type="button" disabled>交给 Codex 处理整合</button>
+        <span class="fine" id="integration-status" role="status"></span>
+      </div>
+      <section id="integration-codex-request" hidden>
+        <label>整合请求<textarea id="integration-codex-text" rows="7" readonly></textarea></label>
+        <div class="note-actions"><button id="integration-copy-codex" class="button quiet" type="button">复制请求</button></div>
+      </section>
       <p id="integration-error" class="error" role="alert" hidden></p>
       <section id="integration-results" hidden>
         <div class="integration-summary"><h3>审核整合文件</h3><span id="integration-count" class="fine" role="status"></span></div>
-        <div class="note-actions"><button type="button" id="integration-ai-all" class="button">AI 处理未解决冲突</button><span class="fine">AI 会读取待处理文件的三方文本和你的要求。</span></div>
+        <div class="note-actions integration-batch-actions" role="group" aria-label="批量处理未解决冲突">
+          <button type="button" id="integration-keep-target" class="button">全部保留目标分支</button>
+          <button type="button" id="integration-keep-source" class="button">全部保留来源分支</button>
+          <button type="button" id="integration-ai-all" class="button">AI 处理未解决冲突</button>
+        </div>
+        <p class="fine">批量保留只处理尚未解决的冲突，之后仍可逐项调整。</p>
         <pre id="integration-notices" class="output" hidden></pre>
         <label>文件<select id="integration-path"></select></label>
         <section id="integration-file" hidden>
@@ -599,7 +621,23 @@
 
   <dialog id="plan-dialog" aria-labelledby="plan-title" data-comment-target>
     <header class="dialog-head"><h2 id="plan-title">审核操作计划</h2><button type="button" class="button quiet icon-button" aria-label="关闭" data-close="plan-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
-    <div id="plan-body" class="dialog-body"></div>
+    <section id="plan-overview" class="plan-overview" aria-labelledby="plan-overview-title">
+      <div class="plan-overview-heading">
+        <div>
+          <p id="plan-overview-kicker" class="fine">即将执行</p>
+          <h3 id="plan-overview-title">操作计划</h3>
+          <p id="plan-overview-subtitle" class="fine"></p>
+        </div>
+        <span id="plan-overview-mode" class="plan-mode"></span>
+      </div>
+      <div id="plan-action-chips" class="plan-action-chips" aria-label="计划操作"></div>
+      <div id="plan-summary-grid" class="plan-summary-grid"></div>
+      <p id="plan-overview-note" class="plan-overview-note" hidden></p>
+    </section>
+    <details id="plan-details" class="plan-details">
+      <summary>查看完整计划</summary>
+      <div id="plan-body" class="dialog-body"></div>
+    </details>
     <div id="confirmations" class="confirmations"></div>
     <p id="review-error" class="error review-error" role="alert" hidden></p>
     <footer class="panel-foot"><button type="button" class="button primary" id="approve" disabled>确认计划</button></footer>

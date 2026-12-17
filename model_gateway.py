@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -17,9 +18,23 @@ DEFAULT_FILE_EFFORTS = ["high", "xhigh", "ultra"]
 MODEL_LINE = re.compile(r"^  ([\w.-]+/[\w./:+\-]+)\s{2,}(.+?)\s*$", re.M)
 
 
+class MagpieRequestError(repo.Problem):
+    pass
+
+
+def open_magpie():
+    if sys.platform != "darwin":
+        raise repo.Problem("请从系统应用列表打开本机 Magpie。")
+    repo.run(["/usr/bin/open", "-b", "com.yetone.magpie"], timeout=10)
+    return {"opened": True}
+
+
 @lru_cache(maxsize=1)
 def catalogue(cache_window):
-    rows = repo.run([MAGPIE, "models"], timeout=15)
+    try:
+        rows = repo.run([MAGPIE, "models"], timeout=15)
+    except repo.Problem as exc:
+        raise MagpieRequestError("无法读取 Magpie 模型列表。 " + str(exc)) from exc
     models = []
     for match in MODEL_LINE.finditer(rows):
         model, label = match.groups()
@@ -33,7 +48,7 @@ def catalogue(cache_window):
             levels = []
         models.append({"id": model, "label": label, "efforts": levels})
     if not models:
-        raise repo.Problem("Magpie 暂未列出可用模型。")
+        raise MagpieRequestError("Magpie 暂未列出可用模型。")
     return models
 
 
@@ -51,7 +66,7 @@ def settings_catalogue():
 def validate_selection(model, effort, options):
     supported = options.get(model)
     if supported is None:
-        raise repo.Problem(f"Magpie 当前未提供所选模型 {model}，请重新选择。")
+        raise MagpieRequestError(f"Magpie 当前未提供所选模型 {model}，请重新选择。")
     if effort and effort not in supported:
         raise repo.Problem(f"{model} 不支持思考档位 {effort}。")
 
@@ -82,7 +97,7 @@ def connection():
             return url.port or 80, settings["experimental_bearer_token"]
     except (OSError, ValueError, KeyError):
         pass
-    raise repo.Problem("未找到 Codex 已配置的本机 Magpie 网关。")
+    raise MagpieRequestError("未找到 Codex 已配置的本机 Magpie 网关。")
 
 
 def generate(model, effort, instructions, prompt, name, schema):
@@ -97,10 +112,10 @@ def generate(model, effort, instructions, prompt, name, schema):
                      {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
-            raise repo.Problem(f"本机模型 {model} 返回 HTTP {response.status}。")
+            raise MagpieRequestError(f"本机模型 {model} 返回 HTTP {response.status}。")
         doc = json.loads(response.read(4 * 1024 * 1024))
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise repo.Problem(f"无法完成 {model} 的请求。") from exc
+        raise MagpieRequestError(f"无法完成 {model} 的请求。") from exc
     finally:
         conn.close()
     try:

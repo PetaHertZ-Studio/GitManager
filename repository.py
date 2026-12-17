@@ -171,15 +171,16 @@ def assert_normal(path):
         raise Problem("工作树存在尚未解决的冲突。")
 
 
-def relative(value):
+def relative(value, *, allow_codex=False):
     p = PurePosixPath(value)
-    if p.is_absolute() or str(p) != value or any(part in (".", "..", ".git", ".codex") for part in p.parts) or not p.parts or "\ufffd" in value:
+    blocked = (".", "..", ".git") if allow_codex else (".", "..", ".git", ".codex")
+    if p.is_absolute() or str(p) != value or any(part.casefold() in blocked for part in p.parts) or not p.parts or "\ufffd" in value:
         raise Problem("文件路径无法安全处理。")
     return p
 
 
-def file_data(path, filename):
-    clean = relative(filename)
+def file_data(path, filename, *, allow_codex=False):
+    clean = relative(filename, allow_codex=allow_codex)
     root = Path(path).resolve()
     target = root.joinpath(*clean.parts)
     if not target.parent.resolve().is_relative_to(root):
@@ -207,7 +208,7 @@ def commit_snapshot(path, files):
     for name in sorted(files):
         if name not in changes:
             raise Problem(f"文件已不在改动列表：{name}")
-        current.append([name, changes[name], file_data(path, name)])
+        current.append([name, changes[name], file_data(path, name, allow_codex=True)])
     index = git(path, "ls-files", "--stage", "-z")
     return {"digest": fingerprint([current, index]), "files": current}
 

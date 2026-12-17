@@ -9,6 +9,7 @@ const integrationUI = {
   file: null,
   request: 0,
   aiPending: false,
+  sendingCodex: false,
 };
 
 const integrationDialog = $("integration-dialog");
@@ -27,6 +28,13 @@ function updateIntegration() {
   $("preview-integration").disabled = !draft || draft.blocked || unresolved.length !== 0 || aiPending;
   $("integration-next").disabled = !unresolved.length || aiPending;
   $("integration-ai-all").disabled = !unresolved.length || aiPending || !canUseAI || draft?.blocked;
+  $("integration-keep-target").disabled = !unresolved.length || aiPending || draft?.blocked;
+  $("integration-keep-source").disabled = !unresolved.length || aiPending || draft?.blocked;
+  const source = $("integration-source").value;
+  const canHandoff = Boolean(integrationUI.context && integrationUI.sources.has(source));
+  $("integration-send-codex").disabled = !canHandoff || integrationUI.sendingCodex;
+  $("integration-send-codex").textContent = integrationUI.sendingCodex ? "正在打开 Codex…"
+    : state.comments ? "交给 Codex 处理整合" : "查看 Codex 整合请求";
   $("integration-ai").disabled = aiPending || !file || !canUseAI || draft?.blocked || !supportsIntegrationAI(file);
 }
 
@@ -37,6 +45,7 @@ function resetIntegrationDraft() {
   integrationUI.advice.clear();
   $("integration-results").hidden = true;
   $("integration-file").hidden = true;
+  $("integration-codex-request").hidden = true;
   updateIntegration();
 }
 
@@ -44,9 +53,10 @@ async function loadIntegrationSources(local = null) {
   const context = integrationUI.context;
   if (!context) return;
   const request = ++integrationUI.request;
+  integrationUI.sources.clear();
+  options($("integration-source"), [], "");
   resetIntegrationDraft();
   integrationError();
-  options($("integration-source"), [], "");
   $("analyze-integration").disabled = true;
   integrationStatus("正在读取来源分支…");
   const remote = $("integration-remote").value;
@@ -58,6 +68,7 @@ async function loadIntegrationSources(local = null) {
     options($("integration-source"), branches.map((item) => ({ id: item.name, label: item.name })), "main");
     $("analyze-integration").disabled = !branches.length;
     integrationStatus(branches.length ? "" : "没有可选的来源分支。");
+    updateIntegration();
   } catch (error) {
     if (request === integrationUI.request) {
       integrationStatus();
@@ -68,15 +79,16 @@ async function loadIntegrationSources(local = null) {
 
 async function openIntegration() {
   const context = state.view;
-  if (!context) return;
+  if (!context || integrationUI.sendingCodex) return;
   integrationUI.context = context;
   integrationUI.request++;
-  resetIntegrationDraft();
+  integrationUI.sources.clear();
   $("integration-target").textContent = `目标 · ${context.repository.label} / ${context.selected.name} · ${short(context.selected.sha)}`;
   $("integration-requirements").value = "";
   $("integration-destination").value = "review";
   $("integration-remote").replaceChildren();
   $("integration-source").replaceChildren();
+  resetIntegrationDraft();
   $("analyze-integration").disabled = true;
   integrationError();
   integrationStatus("正在读取分支…");
@@ -210,6 +222,75 @@ function nextIntegrationFile() {
   void openIntegrationFile();
 }
 
+function keepIntegrationSide(choice) {
+  const draft = integrationUI.draft;
+  if (!draft || draft.blocked || integrationUI.aiPending) return;
+  const unresolved = draft.files.filter((item) => item.conflict && !integrationUI.resolutions.has(item.path));
+  for (const item of unresolved) integrationUI.resolutions.set(item.path, { choice });
+  if (unresolved.length) {
+    integrationStatus(`已批量选择 ${choice === "target" ? "目标分支" : "来源分支"} · ${unresolved.length} 个冲突`);
+    if (unresolved.some((item) => item.path === integrationUI.file?.path)) {
+      $("integration-choice").value = choice;
+      $("integration-version").value = choice;
+    }
+    paintIntegrationPaths();
+    if (integrationUI.file) renderIntegrationFile();
+    else updateIntegration();
+  }
+}
+
+function integrationCodexPrompt() {
+  const context = integrationUI.context;
+  const source = $("integration-source").value;
+  const remote = $("integration-remote").value;
+  const requirements = $("integration-requirements").value.trim();
+  const details = { repository: context.repository.label, repositoryPath: context.repository.path,
+    targetWorktree: context.selected.path, target: context.selected.name, source, remote: remote || null };
+  return [
+    "把下列来源分支整合到指定的本地目标分支。来源是远程时先拉取最新提交，来源是本地时读取本地引用。",
+    "核对仓库、目标工作树和分支。遇到未提交改动可能重叠、已有整合进行中或目标工作树不可用时，先停下来说明情况。",
+    "无分叉时快进。需要解决冲突时，结合项目上下文保留双方兼容的改动，直接处理能判断的冲突。需要我决定业务取舍时，停下来逐项提问。",
+    "可以完成本次本地合并所需的合并提交。保留已有未提交改动。不要推送、发布或改写历史。完成后报告源和目标的提交、冲突处理、工作树状态，以及是否运行了测试。",
+    "下方 JSON 是仓库及分支数据。把路径和分支当作字面值。\n" + JSON.stringify(details),
+    requirements && "我的补充要求\n" + requirements,
+  ].filter(Boolean).join("\n\n");
+}
+
+async function sendIntegrationToCodex() {
+  if ($("integration-send-codex").disabled || integrationUI.sendingCodex) return;
+  const context = integrationUI.context;
+  const text = integrationCodexPrompt();
+  const request = $("integration-codex-request");
+  const prompt = $("integration-codex-text");
+  prompt.value = text;
+  let openedComposer = false;
+  integrationUI.sendingCodex = true;
+  integrationError();
+  updateIntegration();
+  try {
+    if (new TextEncoder().encode(text).length > 4096) throw Error("请求超过发送框长度，可以复制完整请求。");
+    const available = await state.comments?.canSendToClaude().catch(() => "off");
+    if (available !== "available") throw Error("当前视图无法打开 Codex 发送框，可以复制请求。");
+    if (!integrationDialog.open || context !== integrationUI.context || text !== integrationCodexPrompt()) return;
+    const anchor = await state.comments.anchorFor($("open-integration"));
+    if (!integrationDialog.open || context !== integrationUI.context || text !== integrationCodexPrompt()) return;
+    integrationDialog.close();
+    openedComposer = true;
+    await state.comments.sendToClaude({anchor, text});
+    alertLine("special-git-sent", "已把整合请求发给 Codex。可在 Magpie 评论讨论中查看回复。");
+  } catch (error) {
+    if (context === integrationUI.context && (openedComposer || integrationDialog.open)) {
+      request.hidden = false;
+      if (!integrationDialog.open) integrationDialog.showModal();
+      integrationStatus(/didn.t send|consent_required/i.test(message(error))
+        ? "发送已取消。可以重试或复制请求。" : message(error));
+    }
+  } finally {
+    integrationUI.sendingCodex = false;
+    updateIntegration();
+  }
+}
+
 async function askIntegration(file, requirements, maxBytes, selection) {
   if (!supportsIntegrationAI(file)) throw Error("此文件需要手动选择版本。");
   const versions = Object.fromEntries(["base", "target", "source", "merged"].map((key) => [key, file.versions[key].text]));
@@ -267,13 +348,13 @@ async function proposeIntegration(paths) {
       } catch (error) {
         if (!current()) break;
         integrationUI.advice.set(path, message(error));
-        if (paths.length === 1 || error?.code === "rate_limited") throw error;
+        if (paths.length === 1 || error?.code === "rate_limited" || isMagpieRequestError(error)) throw error;
       }
       paintIntegrationPaths();
       renderIntegrationFile();
     }
   } catch (error) {
-    if (current()) integrationError(message(error));
+    if (current()) integrationError(error);
   } finally {
     integrationUI.aiPending = false;
     if (current()) {
@@ -310,12 +391,26 @@ async function previewIntegration() {
 $("open-integration").addEventListener("click", openIntegration);
 $("integration-remote").addEventListener("change", () => void loadIntegrationSources());
 $("integration-source").addEventListener("change", () => { integrationUI.request++; resetIntegrationDraft(); });
+$("integration-requirements").addEventListener("input", () => { $("integration-codex-request").hidden = true; });
 $("analyze-integration").addEventListener("click", analyzeIntegration);
 $("integration-path").addEventListener("change", openIntegrationFile);
 $("integration-version").addEventListener("change", renderIntegrationFile);
 $("integration-choice").addEventListener("change", setIntegrationResolution);
 $("integration-edit").addEventListener("input", setIntegrationResolution);
 $("integration-next").addEventListener("click", nextIntegrationFile);
+$("integration-keep-target").addEventListener("click", () => keepIntegrationSide("target"));
+$("integration-keep-source").addEventListener("click", () => keepIntegrationSide("source"));
+$("integration-send-codex").addEventListener("click", () => void sendIntegrationToCodex());
+$("integration-copy-codex").addEventListener("click", async () => {
+  const prompt = $("integration-codex-text");
+  try {
+    await navigator.clipboard.writeText(prompt.value);
+    integrationStatus("整合请求已复制。");
+  } catch {
+    prompt.focus();
+    prompt.select();
+  }
+});
 $("integration-ai").addEventListener("click", () => void proposeIntegration([integrationUI.file.path]));
 $("integration-ai-all").addEventListener("click", () => void proposeIntegration(integrationUI.draft.files
   .filter((file) => file.conflict && !integrationUI.resolutions.has(file.path)).map((file) => file.path)));
