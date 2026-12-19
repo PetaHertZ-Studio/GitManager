@@ -822,6 +822,31 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaisesRegex(git.Problem, "由低到高"):
                 agent_review.model_route(1, 100, [], dict(settings, efforts=["xhigh", "high", "ultra"]))
 
+    def test_agent_review_batches_large_requests(self):
+        candidates = {
+            f"agent-{index}.md": {"states": {"outgoing"}, "blobs": set(), "size": 1700}
+            for index in range(61)
+        }
+        branch = {"path": str(self.source), "sha": "fixture-sha"}
+        calls = []
+
+        def gateway(model, effort, rows, disclosure):
+            calls.append(rows)
+            payload = json.dumps(rows, ensure_ascii=False).encode()
+            self.assertLessEqual(len(payload), agent_review.MAX_REVIEW_BATCH_BYTES)
+            self.assertLessEqual(len(rows), agent_review.MAX_REVIEW_BATCH_FILES)
+            return [{"id": row["id"], "decision": "keep", "reason": "fixture"} for row in rows]
+
+        with patch.object(agent_review, "snapshot", return_value="fixture-token"), \
+                patch.object(agent_review, "inspect", return_value=(candidates, list(candidates))), \
+                patch.object(agent_review, "gitignore", return_value=""), \
+                patch.object(agent_review, "snippet", return_value=("x" * 1700, 1700, False)), \
+                patch.object(agent_review, "model_route", return_value=("fixture/model", "high")), \
+                patch.object(agent_review, "gateway_review", side_effect=gateway):
+            result = agent_review.review(self.source, branch, ["commit"], None)
+        self.assertEqual(len(result["records"]), 61)
+        self.assertGreater(len(calls), 2)
+
     def test_dashboard_generation_uses_the_selected_model_and_effort(self):
         catalog = [{"id": "fixtures/sol", "efforts": ["high", "xhigh"]}]
         with patch("model_gateway.models", return_value=catalog), patch("model_gateway.generate") as call_model:
