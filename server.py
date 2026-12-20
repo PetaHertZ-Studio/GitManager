@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+import fcntl
 import hashlib
 import hmac
 import json
@@ -34,6 +35,8 @@ ACTIONS = ("commit", "notes", "build", "push", "release")
 APPROVAL_SECONDS = 1800
 PRIVATE = (".env", ".codex", ".agents", ".ssh")
 PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
+MCP_CALL_WORKERS = 4
+SQLITE_TIMEOUT = 15
 
 
 def ident():
@@ -75,32 +78,43 @@ class Store:
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.path = self.dir / "dashboard.sqlite3"
+        self.schema_lock = self.dir / ".dashboard.sqlite3.schema.lock"
         self.sync_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="remote-sync")
         self.sync_checks = {}
-        with self.connect() as db:
-            db.executescript("""
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS repository (id TEXT PRIMARY KEY, common TEXT UNIQUE, data TEXT);
-                CREATE TABLE IF NOT EXISTS job (
-                    id TEXT PRIMARY KEY, repo_id TEXT, plan TEXT, status TEXT, created REAL,
-                    digest TEXT, ticket_hash TEXT, approved REAL, started REAL, ended REAL,
-                    pid INTEGER, steps TEXT, error TEXT
-                );
-                CREATE TABLE IF NOT EXISTS remote_observation (
-                    url TEXT, ref TEXT, at REAL, PRIMARY KEY(url, ref)
-                );
-                CREATE TABLE IF NOT EXISTS dashboard_review (
-                    id TEXT PRIMARY KEY, kind TEXT, created REAL, data TEXT
-                );
-                CREATE TABLE IF NOT EXISTS event (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, at REAL, text TEXT
-                );
-            """)
+        with self.schema_initialization_lock():
+            with self.connect() as db:
+                db.executescript("""
+                    CREATE TABLE IF NOT EXISTS repository (id TEXT PRIMARY KEY, common TEXT UNIQUE, data TEXT);
+                    CREATE TABLE IF NOT EXISTS job (
+                        id TEXT PRIMARY KEY, repo_id TEXT, plan TEXT, status TEXT, created REAL,
+                        digest TEXT, ticket_hash TEXT, approved REAL, started REAL, ended REAL,
+                        pid INTEGER, steps TEXT, error TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS remote_observation (
+                        url TEXT, ref TEXT, at REAL, PRIMARY KEY(url, ref)
+                    );
+                    CREATE TABLE IF NOT EXISTS dashboard_review (
+                        id TEXT PRIMARY KEY, kind TEXT, created REAL, data TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS event (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, at REAL, text TEXT
+                    );
+                """)
+
+    @contextmanager
+    def schema_initialization_lock(self):
+        with self.schema_lock.open("a+") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=8)
+        db = sqlite3.connect(self.path, timeout=SQLITE_TIMEOUT)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout = 15000")
         try:
             with db:
                 yield db
@@ -551,14 +565,15 @@ class Store:
         refs = repo.remote_refs(entry["path"], target["url"], target["ref"])
         return dict(target, before=refs.get(target["ref"]))
 
-    def review_agent_files(self, repo_id, branch, actions, routing=None, disclosure=agent_review.DEFAULT_DISCLOSURE):
+    def review_agent_files(self, repo_id, branch, actions, routing=None,
+                           disclosure=agent_review.DEFAULT_DISCLOSURE, prompt=""):
         if not actions or any(action not in ACTIONS for action in actions) or not {"commit", "push", "release"}.intersection(actions):
             raise repo.Problem("请选择提交、推送或发布。")
         entry = self.repository(repo_id)
         selected = repo.select_branch(entry, branch)
         remote = self.audit_remote(entry, selected, actions)
         before = remote["before"] if remote else None
-        result = agent_review.review(entry["path"], selected, actions, before, routing, disclosure)
+        result = agent_review.review(entry["path"], selected, actions, before, routing, disclosure, prompt)
         audit_id = self.save_review("agent", {"repo_id": repo_id, "branch": selected, "actions": sorted(actions),
                                                "remote": remote, **result})
         return {"review_id": audit_id, **result}
@@ -581,11 +596,13 @@ class Store:
         return {"branch": branch, "checked_out": True, "change_count": len(changes), "changes": safe_changes[:40],
                 "tracked_despite_ignore": safe_tracked[:24], "ignore_rules": "\n".join(public_rules)[:3500]}
 
-    def prepare_agent_ignore(self, entry, branch, plan, review_id, paths, disclosure):
+    def prepare_agent_ignore(self, entry, branch, plan, review_id, paths, disclosure, custom_prompt):
         audit = self.read_review(review_id, "agent")
         reviewed_disclosure = audit.get("disclosure", agent_review.DEFAULT_DISCLOSURE)
         if disclosure and disclosure != reviewed_disclosure:
             raise repo.Problem("披露档位已变化，请重新复核 Agent 文件。")
+        if custom_prompt.strip() != audit.get("custom_prompt", ""):
+            raise repo.Problem("自定义审核提示词已变化，请重新复核 Agent 文件。")
         actions = plan["actions"]
         remote = self.audit_remote(entry, branch, actions)
         before = remote["before"] if remote else None
@@ -609,7 +626,7 @@ class Store:
         if content != existing and "build" in actions:
             raise repo.Problem("请先执行 .gitignore 变更，再预览构建，以便重新冻结打包快照。")
         plan["agent_ignore"] = {"paths": sorted(excluded), "model": audit["model"], "effort": audit["effort"],
-                                "disclosure": reviewed_disclosure,
+                                "disclosure": reviewed_disclosure, "custom_prompt": audit.get("custom_prompt", ""),
                                 "token": audit["token"], "remote": remote, "rules": rules,
                                 "content": content if content != existing else None}
         return excluded
@@ -645,7 +662,8 @@ class Store:
 
     def prepare(self, repo_id, branch, actions, files=None, message="", channel="stable", version="", build_number=0,
                 distribution=False, notes="", description=None, coauthors=None, commit_context="", release_mode="publish",
-                ignore_review="", ignored_paths=None, skip_commit_tests=False, agent_disclosure=""):
+                ignore_review="", ignored_paths=None, skip_commit_tests=False, agent_disclosure="",
+                agent_disclosure_prompt=""):
         if not isinstance(actions, list) or not actions or any(a not in ACTIONS for a in actions) or len(actions) != len(set(actions)):
             raise repo.Problem("请选择至少一项操作。")
         if skip_commit_tests and "commit" not in actions:
@@ -662,7 +680,8 @@ class Store:
                 "channel": channel, "version": version, "notes": notes}
         if agent_disclosure and not ignore_review:
             raise repo.Problem("请先按所选档位复核 Agent 文件。")
-        excluded = self.prepare_agent_ignore(entry, item, plan, ignore_review, ignored_paths or [], agent_disclosure) if ignore_review else set()
+        excluded = self.prepare_agent_ignore(entry, item, plan, ignore_review, ignored_paths or [],
+                                             agent_disclosure, agent_disclosure_prompt) if ignore_review else set()
         whisky = entry["profile"] == "whiskymac"
         releasing = "release" in actions
         if "build" in actions or (releasing and whisky):
@@ -1012,8 +1031,9 @@ TOOLS = [
          {"review_id": STRING}, ("review_id",)),
     tool("import_projects", "Register only the repositories explicitly selected from an import preview.",
          {"review_id": STRING, "paths": STRINGS, "label": STRING}, ("review_id", "paths")),
-    tool("review_agent_files", "Review local and outbound file metadata and bounded excerpts using a configured Codex model.",
-         {"repo_id": STRING, "branch": STRING, "actions": STRINGS, "routing": OBJECT, "disclosure": STRING}, ("repo_id", "branch", "actions")),
+    tool("review_agent_files", "Ask the selected model which reviewed relative paths should be added to .gitignore. The dashboard validates and writes the rules separately.",
+         {"repo_id": STRING, "branch": STRING, "actions": STRINGS, "routing": OBJECT, "disclosure": STRING,
+          "prompt": STRING}, ("repo_id", "branch", "actions")),
     tool("list_dashboard_models", "List Magpie models and supported reasoning efforts for the dashboard.", {}, read=True),
     tool("open_magpie", "Open the installed local Magpie app on the user's click.", {}),
     tool("run_dashboard_model", "Ask the selected Magpie model for structured Git advice or text, without executing model output.",
@@ -1045,6 +1065,7 @@ TOOLS = [
         "channel": STRING, "version": STRING, "build_number": INTEGER, "distribution": BOOLEAN, "notes": STRING,
         "description": STRING, "coauthors": STRINGS, "commit_context": STRING, "release_mode": STRING,
         "ignore_review": STRING, "ignored_paths": STRINGS, "skip_commit_tests": BOOLEAN, "agent_disclosure": STRING,
+        "agent_disclosure_prompt": STRING,
     }, ("repo_id", "branch", "actions")),
     tool("confirm_plan", "Authorize a reviewed GUI plan and return a short-lived launch ticket.",
          {"job_id": STRING, "digest": STRING, "confirm_push": BOOLEAN, "confirm_release": BOOLEAN, "resume": BOOLEAN}, ("job_id", "digest")),
@@ -1083,13 +1104,19 @@ def serve(store, agent_only):
     }
     specs = [t for t in TOOLS if not agent_only or t["name"] in ("start_job", "get_job")]
     allowed = {t["name"]: t["inputSchema"] for t in specs}
-    for line in sys.stdin:
+    output_lock = threading.Lock()
+
+    def emit(response):
+        with output_lock:
+            print(encode(response), flush=True)
+
+    def handle(line):
         request_id = None
         try:
             request = json.loads(line)
             request_id = request.get("id")
             if "id" not in request:
-                continue
+                return
             method, params = request.get("method"), request.get("params") or {}
             response = {"jsonrpc": "2.0", "id": request_id}
             if method == "initialize":
@@ -1120,7 +1147,26 @@ def serve(store, agent_only):
                 response["error"] = {"code": -32601, "message": "Method not found"}
         except (ValueError, AttributeError, TypeError):
             response = {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32600, "message": "Invalid request"}}
-        print(encode(response), flush=True)
+        emit(response)
+
+    # A tool call may wait on a model, Finder, GitHub or a remote Git server.
+    # Keep the stdio reader alive so a ping or a lightweight read can still be
+    # answered while that call is in progress.
+    pending = []
+    with ThreadPoolExecutor(max_workers=MCP_CALL_WORKERS, thread_name_prefix="mcp-call") as calls:
+        for line in sys.stdin:
+            try:
+                request = json.loads(line)
+                method = request.get("method") if isinstance(request, dict) else None
+            except (ValueError, AttributeError, TypeError):
+                handle(line)
+                continue
+            if method == "tools/call":
+                pending.append(calls.submit(handle, line))
+            else:
+                handle(line)
+        for future in pending:
+            future.result()
 
 
 def main():

@@ -16,6 +16,12 @@ const disclosureHelp = new Map([
   ["documents", "允许普通说明和示例，建议忽略主要提示词及项目规划。"],
   ["most", "允许大部分内容，建议忽略关键提示、未公开的重要规划和私有记录。"],
 ]);
+const disclosurePromptDefaults = new Map([
+  ["none", "把所有主要用于 Agent 的说明、提示、规则、配置、记忆、工作记录和明显的 Agent 痕迹建议忽略。普通业务代码与无关文档保留。证据不足时倾向于忽略，并说明原因。"],
+  ["minimal", "只保留轻量痕迹，例如简短署名或公开工具说明。面向 Agent 的指令、规则、配置、项目规划、工作记录和内部文档建议忽略。"],
+  ["documents", "允许普通说明、公开示例和低敏感协作资料。主要提示词、面向 Agent 的指令、项目规划和内部工作记录建议忽略。"],
+  ["most", "允许大部分 Agent 相关内容，但关键提示、未公开的重要规划、私有记忆、会话记录、凭据和敏感内部信息必须忽略。"],
+]);
 const defaultDisclosure = "documents";
 const state = {
   mcp: null, dbRef: null, permissions: null, comments: null, sample: null, prefs: { repos: {} },
@@ -103,6 +109,10 @@ function savePrefs() {
         distribution: $("distribution").value,
         ignoreAgent: $("ignore-agent-files").checked,
         agentDisclosure: $("agent-disclosure").value,
+        agentDisclosurePrompts: {
+          ...(state.prefs.repos[repo]?.agentDisclosurePrompts || {}),
+          [$("agent-disclosure").value]: $("agent-disclosure-prompt").value.trim(),
+        },
         skipCommitTests: $("skip-commit-tests").checked,
         actions: activeActions().filter((action) => savedActions.has(action)),
       },
@@ -216,6 +226,8 @@ async function loadRepo(id, branch, switchRepo = false) {
       $("distribution").value = preferences.distribution || "local";
       $("ignore-agent-files").checked = preferences.ignoreAgent === true;
       $("agent-disclosure").value = disclosureHelp.has(preferences.agentDisclosure) ? preferences.agentDisclosure : defaultDisclosure;
+      disclosurePromptLevel = $("agent-disclosure").value;
+      $("agent-disclosure-prompt").value = preferences.agentDisclosurePrompts?.[disclosurePromptLevel] || "";
       $("skip-commit-tests").checked = preferences.skipCommitTests === true;
       for (const field of fields) {
         field.checked = savedActions.has(field.value) && Array.isArray(preferences.actions) && preferences.actions.includes(field.value);
@@ -623,10 +635,17 @@ function updateFields() {
   $("agent-ignore-option").hidden = !actions.some((action) => ["commit", "push", "release"].includes(action));
   const agentReviewEnabled = $("ignore-agent-files").checked;
   $("agent-disclosure-field").hidden = !agentReviewEnabled;
+  $("agent-disclosure-prompt-field").hidden = !agentReviewEnabled;
   $("ignore-agent-files").disabled = $("agent-disclosure").disabled = state.loadPending || state.planning;
   $("agent-disclosure-hint").textContent = agentReviewEnabled
     ? disclosureHelp.get($("agent-disclosure").value) + " 预览时由 Codex 读取候选文本。"
     : "允许 Agent 文件，跳过 AI 复核。";
+  const promptLevel = $("agent-disclosure").value;
+  $("agent-disclosure-prompt").placeholder = disclosurePromptDefaults.get(promptLevel);
+  $("agent-disclosure-prompt-hint").textContent = $("agent-disclosure-prompt").value.trim()
+    ? "已追加自定义提示词。留空即可恢复默认规则。"
+    : "留空使用默认提示词。自定义内容会追加到这个档位的规则后面。";
+  $("agent-disclosure-prompt").disabled = state.loadPending || state.planning;
   $("version-fields").hidden = !["build", "release", "notes"].some(chosen);
   $("files-details").hidden = !state.view || (!committing && !$("version-fields").hidden);
   $("branch-overview").hidden = $("files-details").hidden || committing || !(state.view?.branches.length > 1);
@@ -907,12 +926,28 @@ function planForm(view) {
     if (actions.includes("release")) input.release_mode = $("release-mode").value;
     if (!$("agent-ignore-option").hidden && $("ignore-agent-files").checked) {
       input.agent_disclosure = $("agent-disclosure").value;
+      input.agent_disclosure_prompt = $("agent-disclosure-prompt").value.trim();
     }
     return input;
 }
 
 function agentDisclosureLabel(value) {
   return [...$("agent-disclosure").options].find((option) => option.value === value)?.textContent || "";
+}
+
+let disclosurePromptLevel = defaultDisclosure;
+
+function loadDisclosurePrompt(level) {
+  disclosurePromptLevel = level;
+  const repo = state.view?.repository?.id;
+  const prompts = repo ? state.prefs.repos[repo]?.agentDisclosurePrompts : null;
+  $("agent-disclosure-prompt").value = prompts?.[level] || "";
+  updateFields();
+}
+
+function saveCurrentDisclosurePrompt() {
+  const current = $("agent-disclosure").value;
+  if (current !== disclosurePromptLevel) loadDisclosurePrompt(current);
 }
 
 function openAgentReview(result, original, revision) {
@@ -925,7 +960,7 @@ function openAgentReview(result, original, revision) {
     const row = node("label", undefined, "import-row");
     const toggle = node("input");
     toggle.type = "checkbox";
-    toggle.checked = entry.decision === "ignore" || (entry.decision === "unsure" && !entry.rule_file);
+    toggle.checked = entry.decision === "ignore";
     toggle.disabled = entry.protected || entry.already_ignored || entry.rule_file;
     const text = node("span");
     const exposure = entry.states.includes("outgoing") || entry.states.includes("release") ? " · 已在待公开内容中" : "";
@@ -937,9 +972,10 @@ function openAgentReview(result, original, revision) {
   }
   if (group.children.length > 1) files.append(group);
   const model = result.model ? result.model + " · " + result.effort : "无需调用模型";
-  $("agent-review-summary").textContent = [agentDisclosureLabel(result.disclosure), model, result.records.length + " 项已检查"]
+  $("agent-review-summary").textContent = [agentDisclosureLabel(result.disclosure),
+    result.custom_prompt ? "自定义提示词" : "默认提示词", model, result.records.length + " 项已检查"]
     .filter(Boolean).join(" · ");
-  $("agent-review-status").textContent = "有疑问的文件默认勾选，可逐项调整。新增忽略规则会列出路径，可在下一步核对。";
+  $("agent-review-status").textContent = "模型已返回忽略建议。请逐项调整勾选，新增规则会在操作计划中单独列出。";
   alertLine("agent-review-error");
   state.agentReview = { result, original, revision, selections };
   $("agent-review-dialog").showModal();
@@ -959,10 +995,11 @@ async function prepare(continued = false) {
   $("continue-agent-review").disabled = true;
   try {
     if (auditing && !audit) {
-      $("preview-label").textContent = "Codex 正在复核文件…";
+      $("preview-label").textContent = "AI 正在复核文件…";
       const routing = dashboardModels.saved.files;
       const result = await call("review_agent_files", {repo_id: original.repo_id, branch: original.branch, actions: original.actions,
         disclosure: original.agent_disclosure,
+        prompt: original.agent_disclosure_prompt || "",
         ...(routing ? {routing} : {})});
       if (state.revision !== revision) return;
       if (JSON.stringify(original) !== JSON.stringify(planForm(view)) || !$("ignore-agent-files").checked) {
@@ -1789,8 +1826,13 @@ $("select-all-files").addEventListener("click", () => {
 $("preview").addEventListener("click", () => void prepare());
 $("continue-agent-review").addEventListener("click", () => void prepare(true));
 for (const id of ["ignore-agent-files", "agent-disclosure"]) {
-  $(id).addEventListener("change", () => { updateFields(); savePrefs(); });
+  $(id).addEventListener("change", () => {
+    if (id === "agent-disclosure") saveCurrentDisclosurePrompt();
+    updateFields();
+    savePrefs();
+  });
 }
+$("agent-disclosure-prompt").addEventListener("input", () => { updateFields(); savePrefs(); });
 $("skip-commit-tests").addEventListener("change", savePrefs);
 $("approve").addEventListener("click", approve);
 $("send-agent").addEventListener("click", sendAgent);

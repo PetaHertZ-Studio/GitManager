@@ -157,6 +157,11 @@
               </select>
             </label>
             <p id="agent-disclosure-hint" class="fine">允许 Agent 文件，跳过 AI 复核。</p>
+            <label id="agent-disclosure-prompt-field" hidden>该档位的自定义提示词
+              <textarea id="agent-disclosure-prompt" rows="4" maxlength="3000"
+                placeholder="留空使用默认提示词"></textarea>
+            </label>
+            <p id="agent-disclosure-prompt-hint" class="fine"></p>
           </div>
           <footer class="panel-foot">
             <button type="button" class="button primary" id="preview" aria-describedby="preview-hint" disabled>
@@ -430,7 +435,7 @@
     </form>
     <form id="repository-init-form" hidden>
       <div class="dialog-body">
-        <label>本机项目目录<input id="repo-init-path" required maxlength="2000" autocomplete="off" spellcheck="false" placeholder="/Users/…/MyProject"></label>
+        <label>本机项目目录<input id="repo-init-path" required maxlength="2000" autocomplete="off" spellcheck="false" placeholder="~/Projects/MyProject"></label>
         <label>初始分支<input id="repo-init-branch" required maxlength="200" value="main" autocomplete="off" spellcheck="false"></label>
         <p class="fine">在现有目录中创建 .git，并添加到看板。之后可以选择文件做首次提交。</p>
         <div id="repo-init-plan" class="output" hidden>

@@ -262,6 +262,8 @@ body:has(#workspace[aria-busy=true]) #refresh .icon { animation: spin 1.1s linea
 #agent-ignore-option { margin: 12px 0 0; padding: 14px 4px 0; border-top: 1px solid var(--line); }
 #agent-ignore-option .fine { font-size: 12px; margin: 5px 0 0 26px; }
 #agent-disclosure-field { margin: 8px 0 0 26px; }
+#agent-disclosure-prompt-field { margin: 8px 0 0 26px; }
+#agent-disclosure-prompt-hint { margin-left: 26px; }
 .fields { display: grid; align-content: start; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .panel :is(input:not([type=checkbox]), textarea, select) {
   border-radius: 9px; min-height: 40px; font-size: 14px; padding: 8px 11px; border-color: var(--divider);
