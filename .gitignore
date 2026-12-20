@@ -1,2 +1,5 @@
 .state/
 __pycache__/
+
+# Local Agent files
+/server.py

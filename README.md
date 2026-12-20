@@ -42,7 +42,7 @@ cd GitManager
 
 ```sh
 /Applications/magpie.app/Contents/MacOS/magpie library mcp add git-dashboard \
-  /usr/bin/python3 -B "$PWD/server.py" agents=none call-timeout=240 --local
+  /usr/bin/python3 -B "$PWD/server.py" agents=none call-timeout=240 idle=never --local
 ```
 
 在 **Library → MCP** 中确认已出现 `git-dashboard`。保留这个名称，**不用为它勾选任何 Agent**。看板会单独请求授权。Magpie 会按需启动服务，无需在终端一直运行 Python。
@@ -173,7 +173,7 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 ```sh
 /Applications/magpie.app/Contents/MacOS/magpie library mcp add git-dashboard-agent \
-  /usr/bin/python3 -B "$PWD/server.py" --agent agents=codex call-timeout=120 --local
+  /usr/bin/python3 -B "$PWD/server.py" --agent agents=codex call-timeout=120 idle=never --local
 ```
 
 `git-dashboard-agent` 只提供 `start_job` 和 `get_job`，用来启动已确认的计划和查询进度。两个服务应指向同一个 `server.py`，以便读取同一份任务记录。仅包含 Commit 或 Push 的计划会在点击「确认并执行」后直接在本机运行。
@@ -254,7 +254,16 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
 
 **Agent 找不到 `publish_artifact`？** 在 [Magpie Library](https://usemagpie.ai/docs/library) 中确认已把 `magpie-artifacts` 分配给当前 Agent。若列表中没有该服务，可添加同名 stdio 服务，命令为 `/Applications/magpie.app/Contents/MacOS/magpie`，参数依次为 `mcp` 和 `artifacts`。保存后重启 Agent。
 
-**显示「本机服务连接失败」？** 确认打开的是本机私有页面，并检查 `git-dashboard` 的名称、Python 路径和 `server.py` 路径。如果提示 `MCP hub is off`，在 **Library → MCP** 打开 [MCP router](https://usemagpie.ai/docs/mcp-router)，再重新连接。
+**显示「本机服务连接失败」或 MCP 路由红线？** 确认打开的是本机私有页面，并检查 `git-dashboard` 的名称、Python 路径和 `server.py` 路径。建议让两个本机服务都不因空闲被回收，然后重新打开 Artifact。
+
+```sh
+/Applications/magpie.app/Contents/MacOS/magpie library mcp set git-dashboard \
+  call-timeout=240 idle=never
+/Applications/magpie.app/Contents/MacOS/magpie library mcp set git-dashboard-agent \
+  call-timeout=120 idle=never
+```
+
+如果提示 `MCP hub is off`，在 **Library → MCP** 打开 [MCP router](https://usemagpie.ai/docs/mcp-router)，再重新连接。
 
 **为什么选了分支却不能提交？** 选择目标分支不会切换本机工作树。请先在本机检出该分支或为它创建工作树，再点「刷新状态」。
 
