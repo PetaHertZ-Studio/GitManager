@@ -141,6 +141,88 @@ function options(select, values, chosen) {
   }
 }
 
+function repositoryState(entry) {
+  if (entry.status_error) return {state: "error", label: "无法读取"};
+  if (entry.changes === null || entry.changes === undefined) return {state: "unknown", label: "状态未知"};
+  if (entry.changes) return {state: "changed", label: entry.changes + " 项改动"};
+  return {state: "clean", label: "工作树干净"};
+}
+
+function paintRepositoryOptions(query = "") {
+  const area = $("repository-options");
+  const current = $("repository").value;
+  const normalized = query.trim().toLowerCase();
+  const matches = state.repositories.filter((entry) => [entry.label, entry.path].some((value) =>
+    String(value || "").toLowerCase().includes(normalized)));
+  area.replaceChildren();
+  if (!matches.length) {
+    area.append(node("p", "没有匹配的仓库", "repository-menu-empty"));
+    return;
+  }
+  for (const entry of matches) {
+    const button = node("button", undefined, "repository-option");
+    const status = repositoryState(entry);
+    button.type = "button";
+    button.dataset.repoId = entry.id;
+    button.dataset.state = status.state;
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(entry.id === current));
+    button.append(node("strong", entry.label), node("small", entry.path || "本机仓库"), node("span", status.label, "repo-status"));
+    button.addEventListener("click", () => selectRepository(entry.id));
+    area.append(button);
+  }
+}
+
+function updateRepositoryTrigger() {
+  const entry = state.repositories.find((item) => item.id === $("repository").value);
+  if (!entry) {
+    $("repository-label").textContent = "选择仓库";
+    return;
+  }
+  const status = repositoryState(entry);
+  $("repository-label").textContent = entry.label;
+  $("repository-label").title = [entry.label, status.label].join(" · ");
+  $("repository-trigger").dataset.state = status.state;
+  $("repository-trigger").setAttribute("aria-label", `仓库 ${entry.label}，${status.label}`);
+}
+
+function updateRepositoryActions() {
+  const entry = state.repositories.find((item) => item.id === $("repository").value);
+  const remote = $("open-repository-web");
+  const finder = $("reveal-repository");
+  remote.hidden = !entry;
+  remote.disabled = !entry?.web_url;
+  remote.title = entry?.web_url ? "打开远程仓库" : "没有可识别的 GitHub 远程地址";
+  finder.hidden = !entry;
+  finder.disabled = !entry?.path;
+  updateRepositoryTrigger();
+  if (entry) paintRepositoryOptions($("repository-search").value);
+}
+
+function selectRepository(id) {
+  const select = $("repository");
+  if (!state.repositories.some((entry) => entry.id === id)) return;
+  if (select.value === id) {
+    toggleRepositoryMenu(false);
+    return;
+  }
+  select.value = id;
+  toggleRepositoryMenu(false);
+  updateRepositoryActions();
+  void loadRepo(id, state.prefs.repos[id]?.branch || "", true);
+}
+
+function toggleRepositoryMenu(open) {
+  const menu = $("repository-menu");
+  menu.hidden = !open;
+  $("repository-trigger").setAttribute("aria-expanded", String(open));
+  if (open) {
+    $("repository-search").value = "";
+    paintRepositoryOptions();
+    requestAnimationFrame(() => $("repository-search").focus());
+  }
+}
+
 function onConnection(copy, label, empty = false) {
   $("workspace").hidden = true;
   $("connection").hidden = false;
@@ -183,6 +265,7 @@ async function connect(promptForPermission = false, selectRepo = null) {
     $("refresh").disabled = false;
     const preferred = selectRepo || state.view?.repository.id || state.prefs.last || "whiskymac";
     options($("repository"), state.repositories.map((r) => ({ id: r.id, label: r.label })), preferred);
+    updateRepositoryActions();
     const id = $("repository").value;
     await loadRepo(id, state.prefs.repos[id]?.branch || "", true);
   } catch (error) {
@@ -612,6 +695,26 @@ async function addAuthor() {
   }
 }
 
+async function openRepositoryWeb() {
+  const entry = state.repositories.find((item) => item.id === $("repository").value);
+  if (!entry?.web_url) return;
+  window.open(entry.web_url, "_blank", "noopener,noreferrer");
+}
+
+async function revealRepository() {
+  const entry = state.repositories.find((item) => item.id === $("repository").value);
+  if (!entry) return;
+  const button = $("reveal-repository");
+  button.disabled = true;
+  try {
+    await call("reveal_repository", {repo_id: entry.id}, true);
+  } catch (error) {
+    alertLine("banner", message(error));
+  } finally {
+    button.disabled = !entry.path;
+  }
+}
+
 function updateFields() {
   if (state.view && !state.view.selected.sha) {
     const push = fields.find((field) => field.value === "push");
@@ -845,7 +948,7 @@ function review(result, copy) {
       planPart("Push", push.name + " / " + push.ref + " · 基于远程 " + short(push.before),
         [...(plan.commit ? ["包含本计划的 Commit"] : []), ...push.commits,
           ...(push.commit_count > push.commits.length ? ["另有 " + (push.commit_count - push.commits.length) + " 个提交 · 见完整 SHA 范围"] : []),
-          ...(push.ci || []).map((ci) => "GitHub 自动检查  " + ci)]);
+          ...(push.ci || []).map((ci) => "Push 后 GitHub Actions  " + ci)]);
     } else if (action === "release") {
       const release = plan.release;
       const isDraft = release.mode === "draft";
@@ -1694,22 +1797,42 @@ async function addRepo(event) {
   }
 }
 
+async function useCapability(name, timeout = 8000) {
+  try {
+    return await Promise.race([
+      window.claude.use(name),
+      new Promise((resolve) => setTimeout(() => resolve(null), timeout)),
+    ]);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function init() {
   setPickerLanguage();
   if (!window.claude?.use) {
     onConnection("请在 Magpie 的私有 Artifact 视图中打开页面。");
     return;
   }
-  const [mcp, permissions, comments, db, user, sample] = await Promise.allSettled(
-    ["mcp", "permissions", "comments", "db", "user", "sample"].map((name) => window.claude.use(name)),
-  );
-  state.mcp = mcp.value;
-  state.permissions = permissions.value;
-  state.comments = comments.value;
-  state.sample = sample.value;
-  if (db.value && user.value && await user.value.isOwner()) {
-    state.dbRef = db.value.doc("settings/preferences");
-    await Promise.all([loadPrefs(), loadDashboardModelSettings(db.value), loadCommitPromptSettings(db.value)]);
+  const [mcp, permissions] = await Promise.all([
+    useCapability("mcp", 10000),
+    useCapability("permissions", 10000),
+  ]);
+  state.mcp = mcp;
+  state.permissions = permissions;
+  if (!state.mcp || !state.permissions) {
+    onConnection("Magpie 权限服务没有及时响应。可以点击重新连接，或重启 Magpie 后再试。", "重新连接");
+    return;
+  }
+  // Optional capabilities must never prevent the local Git MCP from loading.
+  const [comments, db, user, sample] = await Promise.all([
+    useCapability("comments"), useCapability("db"), useCapability("user"), useCapability("sample"),
+  ]);
+  state.comments = comments;
+  state.sample = sample;
+  if (db && user && await user.isOwner().catch(() => false)) {
+    state.dbRef = db.doc("settings/preferences");
+    void Promise.allSettled([loadPrefs(), loadDashboardModelSettings(db), loadCommitPromptSettings(db)]);
   }
   await connect();
 }
@@ -1728,8 +1851,25 @@ $("refresh").addEventListener("click", () => {
 });
 $("repository").addEventListener("change", () => {
   const id = $("repository").value;
+  updateRepositoryActions();
   void loadRepo(id, state.prefs.repos[id]?.branch || "", true);
 });
+$("repository-trigger").addEventListener("click", () => toggleRepositoryMenu($("repository-menu").hidden));
+$("repository-search").addEventListener("input", () => paintRepositoryOptions($("repository-search").value));
+$("repository-search").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") toggleRepositoryMenu(false);
+});
+document.addEventListener("click", (event) => {
+  if (!$("repository-picker").contains(event.target)) toggleRepositoryMenu(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("repository-menu").hidden) {
+    toggleRepositoryMenu(false);
+    $("repository-trigger").focus();
+  }
+});
+$("open-repository-web").addEventListener("click", openRepositoryWeb);
+$("reveal-repository").addEventListener("click", revealRepository);
 $("branch").addEventListener("change", () => void loadRepo($("repository").value, $("branch").value));
 $("branch-list").addEventListener("click", event => {
   const row = event.target.closest(".branch-item");

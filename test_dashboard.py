@@ -17,6 +17,7 @@ import delivery
 import model_gateway
 import project_import
 import repository as git
+import server
 from server import APPROVAL_SECONDS, Store, serve
 
 
@@ -217,6 +218,19 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(git.Problem, "导入"):
             self.store.preview_repository_init(str(root))
 
+    def test_broken_unborn_head_keeps_repository_readable(self):
+        root = self.directory / "broken-head"
+        root.mkdir()
+        git.git(root, "init", "--initial-branch=Test")
+        git.git(root, "config", "user.name", "Broken HEAD test")
+        git.git(root, "config", "user.email", "broken-head@example.invalid")
+        (root / "README.md").write_text("unborn repository\n")
+        (root / ".git" / "refs" / "heads" / "Test").write_text("0" * 40 + "\n")
+        repo_id = self.store.register(str(root))["id"]
+        state = self.store.inspect(repo_id, "Test", remote=False)
+        self.assertIsNone(state["selected"]["sha"])
+        self.assertEqual([item["path"] for item in state["changes"]], ["README.md"])
+
     def test_initialize_repository_refuses_stale_directory_and_existing_parent_repository(self):
         root = self.directory / "replace-me"
         root.mkdir()
@@ -263,9 +277,8 @@ class DashboardTests(unittest.TestCase):
         self.store.add_remote(preview_remote["review_id"])
         (root / "README.md").write_text("Project readme\n")
         (root / "AGENTS.md").write_text("Local assistant instructions\n")
-        with patch("agent_review.gateway_review", side_effect=lambda model, effort, rows, disclosure: [
-            {"id": row["id"], "decision": "ignore" if row["path"] == "AGENTS.md" else "keep", "reason": "review"}
-            for row in rows
+        with patch("agent_review.gateway_review", side_effect=lambda model, effort, rows, disclosure, custom_prompt="": [
+            row["path"] for row in rows if row["path"] == "AGENTS.md"
         ]):
             audit = self.store.review_agent_files(repo_id, "main", ["commit", "push"])
         plan = self.store.prepare(repo_id, "main", ["commit", "push"], files=["README.md"], message="Initial commit",
@@ -594,7 +607,8 @@ class DashboardTests(unittest.TestCase):
         self.git("commit", "-am", "next")
         self.git("tag", "v9.9.9")
         self.git("config", "push.followTags", "true")
-        plan = self.prepare(["push"])
+        with patch("repository.github_slug", return_value="test/repo"):
+            plan = self.prepare(["push"])
         with self.assertRaisesRegex(git.Problem, "分别确认"):
             self.approve(plan)
         before = self.git("rev-parse", "HEAD")
@@ -637,6 +651,46 @@ class DashboardTests(unittest.TestCase):
         self.git("commit", "-am", "release-triggered workflow")
         with self.assertRaisesRegex(git.Problem, "额外工作流"):
             git.workflow_checks(self.source, [self.git("rev-parse", "HEAD")], "release", "main")
+
+    def test_branch_push_workflow_is_audited_and_workflow_commit_can_push(self):
+        workflows = self.source / ".github/workflows"
+        workflows.mkdir(parents=True)
+        verify = workflows / "verify.yml"
+        verify.write_text("""name: Verify
+on:
+  push:
+    branches: [main]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo verify
+""")
+        self.git("add", ".github/workflows/verify.yml")
+        self.git("commit", "-m", "Add verification workflow")
+        sha = self.git("rev-parse", "HEAD")
+        workflow_ci = git.workflow_checks(self.source, [sha], "branch", "main")
+        self.assertEqual(len(workflow_ci), 1)
+        self.assertRegex(workflow_ci[0], r"^Verify · [0-9a-f]{12}（Push 后运行）$")
+        with patch("repository.github_slug", return_value="test/repo"):
+            plan = self.prepare(["push"])
+        self.assertEqual(plan["plan"]["push"]["ci"], workflow_ci)
+
+        (self.source / ".github/workflows/verify.yml").write_text("""name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo deploy
+""")
+        self.git("commit", "-am", "Make workflow deploy")
+        with patch("repository.github_slug", return_value="test/repo"):
+            with self.assertRaisesRegex(git.Problem, "发布或部署"):
+                self.store.prepare(self.id, "main", ["push"])
 
     def test_release_checks_draft_assets_and_channel(self):
         file = self.directory / "payload.zip"
@@ -732,22 +786,16 @@ class DashboardTests(unittest.TestCase):
         (self.source / "optional-guide.md").write_text("Assistant onboarding that I choose to publish")
         (self.source / "secret-settings.txt").write_text("password = 'fixture_secret_not_for_model'")
         (self.source / "tracked").write_text("normal changes")
-        received = []
-
-        def model(name, effort, rows, disclosure):
-            received.extend(rows)
-            self.assertEqual((name, effort), ("codex/gpt-6.1-sol", "high"))
-            self.assertEqual(disclosure, "documents")
-            return [{"id": row["id"], "decision": "ignore" if "Assistant" in row["excerpt"] or "AI-only" in row["excerpt"] else "keep",
-                     "reason": "content-based choice"} for row in rows]
-
-        with patch("agent_review.gateway_review", side_effect=model):
+        with patch("agent_review.gateway_review", return_value=["routine-note.md"]) as gateway:
             check = self.store.review_agent_files(self.id, "main", ["commit"])
         rules = {row["path"]: row for row in check["records"]}
         self.assertTrue(rules[".claude/CLAUDE.md"]["already_ignored"])
-        self.assertTrue(rules["secret-settings.txt"]["protected"])
-        self.assertTrue(any("AI-only context" in item["excerpt"] for item in received))
-        self.assertNotIn("fixture_secret_not_for_model", str(received))
+        self.assertEqual(rules["routine-note.md"]["decision"], "ignore")
+        self.assertEqual(rules["optional-guide.md"]["decision"], "keep")
+        self.assertNotIn("secret-settings.txt", rules)
+        self.assertEqual({row["path"] for row in gateway.call_args.args[2]},
+                         {"routine-note.md", "optional-guide.md"})
+        self.assertNotIn("tracked", rules)
         planned = self.prepare(["commit"], files=["tracked", "optional-guide.md"], message="Working files",
                                ignore_review=check["review_id"], ignored_paths=["routine-note.md"])
         self.assertEqual(planned["plan"]["agent_ignore"]["rules"], ["/routine-note.md"])
@@ -768,7 +816,7 @@ class DashboardTests(unittest.TestCase):
         def classify(model, effort, rows, disclosure):
             return [{"id": row["id"], "decision": "ignore", "reason": "private notes"} for row in rows]
 
-        with patch("agent_review.gateway_review", side_effect=classify):
+        with patch("agent_review.gateway_review", return_value=["team-notes.md"]):
             check = self.store.review_agent_files(self.id, "main", ["push"])
         with self.assertRaisesRegex(git.Problem, "待推送历史"):
             self.prepare(["push"], ignore_review=check["review_id"], ignored_paths=["team-notes.md"])
@@ -782,24 +830,21 @@ class DashboardTests(unittest.TestCase):
         (private / "prompts" / "draft.md").write_text("Example coding prompt")
         (private / "credentials.json").write_text("fixture private")
         (self.source / "tracked").write_text("ordinary change")
-        with patch("model_gateway.generate") as model:
-            def classify(name, effort, instructions, data, *_):
-                rows = json.loads(data)
-                return {"files": [{"id": row["id"], "decision": "keep", "reason": "fixture"} for row in rows]}
-
-            model.side_effect = classify
+        with patch("agent_review.gateway_review", return_value=[]) as gateway:
             for level, guidance in agent_review.DISCLOSURE.items():
                 with self.subTest(level=level):
                     audit = self.store.review_agent_files(self.id, "main", ["commit"], disclosure=level)
                     records = {row["path"]: row for row in audit["records"]}
                     self.assertEqual(audit["disclosure"], level)
-                    self.assertIn(guidance, model.call_args.args[2])
                     self.assertEqual(records["AGENTS.md"]["decision"], "ignore" if level == "none" else "keep")
                     self.assertEqual(records[".codex/prompts/draft.md"]["decision"], "ignore" if level == "none" else "keep")
                     self.assertTrue(records[".codex/credentials.json"]["protected"])
-                    self.assertNotIn("credentials.json", model.call_args.args[3])
                     if level == "none":
-                        self.assertNotIn("AGENTS.md", model.call_args.args[3])
+                        gateway.assert_not_called()
+                    else:
+                        reviewed_paths = {row["path"] for row in gateway.call_args.args[2]}
+                        self.assertIn("AGENTS.md", reviewed_paths)
+                        self.assertIn(".codex/prompts/draft.md", reviewed_paths)
                     plan = self.prepare(["commit"], files=["tracked"], message="Update tracked",
                                         ignore_review=audit["review_id"], agent_disclosure=level,
                                         ignored_paths=["AGENTS.md"] if level == "none" else [])
@@ -807,6 +852,20 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaisesRegex(git.Problem, "披露档位已变化"):
                 self.prepare(["commit"], files=["tracked"], message="Update tracked",
                              ignore_review=audit["review_id"], agent_disclosure="none")
+            custom = "把项目规划和主要提示词全部视为内部资料，普通 README 可公开。"
+            custom_audit = self.store.review_agent_files(self.id, "main", ["commit"],
+                                                         disclosure="documents", prompt=custom)
+            self.assertEqual(custom_audit["custom_prompt"], custom)
+            self.assertEqual(gateway.call_args.args[3], "documents")
+            self.assertEqual(gateway.call_args.args[4], custom)
+            custom_plan = self.prepare(["commit"], files=["tracked"], message="Custom review",
+                                       ignore_review=custom_audit["review_id"], agent_disclosure="documents",
+                                       agent_disclosure_prompt=custom)
+            self.assertEqual(custom_plan["plan"]["agent_ignore"]["custom_prompt"], custom)
+            with self.assertRaisesRegex(git.Problem, "自定义审核提示词已变化"):
+                self.prepare(["commit"], files=["tracked"], message="Custom review",
+                             ignore_review=custom_audit["review_id"], agent_disclosure="documents",
+                             agent_disclosure_prompt="different")
         unrestricted = self.prepare(["commit"], files=["AGENTS.md", ".codex/prompts/draft.md"], message="Publish guidelines")
         self.assertNotIn("agent_ignore", unrestricted["plan"])
 
@@ -822,20 +881,20 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaisesRegex(git.Problem, "由低到高"):
                 agent_review.model_route(1, 100, [], dict(settings, efforts=["xhigh", "high", "ultra"]))
 
-    def test_agent_review_batches_large_requests(self):
+    def test_agent_review_batches_large_requests_without_normal_project_files(self):
         candidates = {
             f"agent-{index}.md": {"states": {"outgoing"}, "blobs": set(), "size": 1700}
             for index in range(61)
         }
         branch = {"path": str(self.source), "sha": "fixture-sha"}
-        calls = []
 
-        def gateway(model, effort, rows, disclosure):
+        calls = []
+        def gateway(model, effort, rows, disclosure, custom_prompt=""):
             calls.append(rows)
             payload = json.dumps(rows, ensure_ascii=False).encode()
             self.assertLessEqual(len(payload), agent_review.MAX_REVIEW_BATCH_BYTES)
             self.assertLessEqual(len(rows), agent_review.MAX_REVIEW_BATCH_FILES)
-            return [{"id": row["id"], "decision": "keep", "reason": "fixture"} for row in rows]
+            return []
 
         with patch.object(agent_review, "snapshot", return_value="fixture-token"), \
                 patch.object(agent_review, "inspect", return_value=(candidates, list(candidates))), \
@@ -845,7 +904,19 @@ class DashboardTests(unittest.TestCase):
                 patch.object(agent_review, "gateway_review", side_effect=gateway):
             result = agent_review.review(self.source, branch, ["commit"], None)
         self.assertEqual(len(result["records"]), 61)
-        self.assertGreater(len(calls), 2)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result["model"], "fixture/model")
+        self.assertTrue(all(row["decision"] == "keep" for row in result["records"]))
+
+    def test_agent_review_gateway_returns_ignored_paths_for_gitignore(self):
+        rows = [{"path": ".codex/prompts/draft.md", "status": ["working:M"], "excerpt": "internal prompt"}]
+        with patch("model_gateway.generate", return_value={"ignored_paths": [".codex/prompts/draft.md"]}) as model:
+            result = agent_review.gateway_review("fixture/model", "high", rows, "documents", "custom rule")
+        self.assertEqual(result, [".codex/prompts/draft.md"])
+        self.assertEqual(model.call_args.args[:2], ("fixture/model", "high"))
+        self.assertEqual(model.call_args.args[4], "agent_file_review")
+        self.assertEqual(model.call_args.args[5]["required"], ["ignored_paths"])
+        self.assertIn("custom rule", model.call_args.args[2])
 
     def test_dashboard_generation_uses_the_selected_model_and_effort(self):
         catalog = [{"id": "fixtures/sol", "efforts": ["high", "xhigh"]}]
@@ -878,6 +949,50 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(invalid_launch["isError"])
         self.assertEqual(success["structuredContent"], {"opened": True})
         launch.assert_called_once_with(["/usr/bin/open", "-b", "com.yetone.magpie"], timeout=10)
+
+    def test_stdio_keeps_reading_while_a_tool_call_waits(self):
+        started = threading.Event()
+        release = threading.Event()
+        responses = []
+        output_ready = threading.Event()
+
+        class Input:
+            def __iter__(self):
+                yield json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "run_dashboard_model",
+                    "arguments": {"task": "diagnosis", "model": "fixture/model", "effort": "", "prompt": "fixture"},
+                }})
+                yield json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "list_repositories", "arguments": {},
+                }})
+
+        class Output:
+            def write(self, value):
+                if value.strip():
+                    responses.append(json.loads(value))
+                    output_ready.set()
+                return len(value)
+
+            def flush(self):
+                return None
+
+        def slow_model(**_):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return {"diagnosis": "fixture"}
+
+        with patch.object(server.sys, "stdin", Input()), patch.object(server.sys, "stdout", Output()), \
+                patch.object(server.model_gateway, "generate_for_task", side_effect=slow_model):
+            worker = threading.Thread(target=serve, args=(self.store, False))
+            worker.start()
+            self.assertTrue(started.wait(2))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and not any(item.get("id") == 2 for item in responses):
+                output_ready.wait(0.05)
+            release.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([item["id"] for item in responses], [2, 1])
 
     @patch("project_import.sys.platform", "darwin")
     @patch("project_import.system_language", return_value="en-US")
@@ -968,6 +1083,35 @@ class DashboardTests(unittest.TestCase):
         with patch("server.WHISKY", self.source), patch.object(project_import, "system_language", return_value="zh-Hans-AU"):
             self.assertEqual(Store(self.directory / "fresh").list_repositories(),
                              {"repositories": [], "system_language": "zh-Hans-AU"})
+
+    def test_repository_list_includes_change_state_and_remote_web_url(self):
+        (self.source / "tracked").write_text("changed")
+        listed = self.store.list_repositories()["repositories"]
+        self.assertEqual(listed[0]["changes"], 1)
+        self.assertFalse(listed[0]["clean"])
+        self.assertEqual(listed[0]["remote_url"], str(self.remote))
+        self.assertIsNone(listed[0]["web_url"])
+        self.git("remote", "set-url", "origin", "git@github.com:example/project.git")
+        listed = self.store.list_repositories()["repositories"][0]
+        self.assertEqual(listed["web_url"], "https://github.com/example/project")
+        (self.source / "tracked").write_text("first")
+        listed = self.store.list_repositories()["repositories"][0]
+        self.assertEqual(listed["changes"], 0)
+        self.assertTrue(listed["clean"])
+
+    @patch("server.sys.platform", "darwin")
+    @patch("server.repo.resolve_repo")
+    @patch("server.repo.run")
+    def test_reveal_repository_opens_registered_worktree_in_finder(self, run, resolve_repo):
+        resolve_repo.return_value = self.source.resolve()
+        result = server.reveal_repository(self.store, self.id)
+        self.assertEqual(result, {"path": str(self.source.resolve()), "opened": True})
+        run.assert_called_once_with(["/usr/bin/open", "-R", str(self.source.resolve())], timeout=10)
+
+    @patch("server.sys.platform", "linux")
+    def test_reveal_repository_requires_macos(self):
+        with self.assertRaisesRegex(git.Problem, "macOS"):
+            server.reveal_repository(self.store, self.id)
 
     def test_distinct_main_and_beta_repositories_keep_distinct_registrations(self):
         primary, beta = self.directory / "main", self.directory / "beta"

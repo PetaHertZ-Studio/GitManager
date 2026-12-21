@@ -30,6 +30,7 @@
     <symbol id="icon-changed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor" stroke="none" opacity=".15"/><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></symbol>
     <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1.1 6.5M3 5v5h5m4-3v5l3.5 2"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
   </svg>
   <header class="app-bar">
     <div class="shell masthead">
@@ -66,17 +67,33 @@
 
     <div id="workspace" hidden>
       <section class="toolbar" aria-label="仓库和分支">
-        <label class="picker">
-          <span>仓库</span>
-          <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
-          <select id="repository"></select>
-        </label>
+        <div class="repository-picker" id="repository-picker">
+          <select id="repository" aria-hidden="true" tabindex="-1"></select>
+          <button class="picker-trigger" id="repository-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="repository-menu">
+            <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+            <span class="picker-trigger-copy"><small>仓库</small><strong id="repository-label">选择仓库</strong></span>
+            <svg class="icon picker-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+          <div id="repository-menu" class="repository-menu" role="listbox" aria-label="选择仓库" hidden>
+            <div class="repository-menu-tools">
+              <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+              <input id="repository-search" type="search" aria-label="搜索仓库" placeholder="搜索仓库" autocomplete="off">
+            </div>
+            <div id="repository-options" class="repository-options"></div>
+          </div>
+        </div>
         <label class="picker">
           <span>目标分支</span>
           <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
           <select id="branch"></select>
         </label>
         <div class="toolbar-actions">
+          <button class="button quiet repo-link-button" id="open-repository-web" type="button" hidden disabled title="打开远程仓库">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m-1-5-9 9M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg><span>远程</span>
+          </button>
+          <button class="button quiet repo-link-button" id="reveal-repository" type="button" hidden disabled title="在 Finder 中显示本地仓库">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M7 12h10m-5-3v6"/></svg><span>Finder</span>
+          </button>
           <button class="button" id="add-repo" type="button">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加仓库
           </button>

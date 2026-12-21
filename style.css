@@ -151,12 +151,49 @@ html { scroll-padding-bottom: 76px; }
 }
 :is(.masthead, .toolbar, .panel) .button .icon { width: 17px; height: 17px; }
 .toolbar {
-  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
+  display: grid; grid-template-columns: minmax(260px, 1.25fr) minmax(180px, 1fr) auto;
   gap: 12px; align-items: center; margin-bottom: 16px;
 }
 .toolbar-actions { display: flex; align-items: center; gap: 8px; }
 .toolbar-actions .button:not(.tonal):enabled, #add-author:enabled { color: var(--base); border-color: var(--divider); }
 .toolbar-actions :enabled .icon { color: var(--primary); }
+.repository-picker { position: relative; min-width: 0; }
+.repository-picker > select { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.picker-trigger {
+  display: flex; align-items: center; gap: 11px; width: 100%; min-height: 42px; padding: 7px 12px;
+  border: 1px solid var(--divider); border-radius: 10px; background: transparent; text-align: left; color: var(--base);
+}
+.picker-trigger:hover, .picker-trigger[aria-expanded=true] { border-color: var(--primary); background: var(--hover); }
+.picker-trigger > .icon:first-child { width: 18px; height: 18px; color: var(--primary); }
+.picker-trigger-copy { display: grid; min-width: 0; flex: 1; gap: 1px; }
+.picker-trigger-copy small { color: var(--weak); font-size: 11px; line-height: 1.1; }
+.picker-trigger-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.picker-trigger[data-state=changed] .picker-trigger-copy strong { color: var(--change); }
+.picker-trigger[data-state=clean] .picker-trigger-copy strong { color: var(--success); }
+.picker-trigger[data-state=error] .picker-trigger-copy strong { color: var(--error); }
+.picker-chevron { width: 17px; height: 17px; color: var(--weak); transition: transform .16s; }
+.picker-trigger[aria-expanded=true] .picker-chevron { transform: rotate(180deg); }
+.repository-menu {
+  position: absolute; z-index: 8; top: calc(100% + 6px); left: 0; right: 0; padding: 8px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--dialog); box-shadow: 0 12px 32px #10152b30;
+}
+.repository-menu-tools { position: relative; margin-bottom: 6px; }
+.repository-menu-tools .icon { position: absolute; left: 11px; top: 11px; width: 16px; height: 16px; color: var(--weak); }
+.repository-menu-tools input { min-height: 38px; padding: 7px 10px 7px 34px; font-size: 14px; }
+.repository-options { max-height: min(360px, 50dvh); overflow: auto; display: grid; gap: 2px; }
+.repository-option {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; width: 100%; padding: 9px 10px;
+  border: 0; border-radius: 9px; background: transparent; text-align: left; color: var(--base);
+}
+.repository-option:hover, .repository-option[aria-selected=true] { background: var(--selected); }
+.repository-option strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.repository-option small { grid-column: 1/-1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--weak); font-size: 11px; }
+.repository-option .repo-status { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: var(--weak); font-size: 11px; white-space: nowrap; }
+.repository-option[data-state=changed] .repo-status { color: var(--change); }
+.repository-option[data-state=clean] .repo-status { color: var(--success); }
+.repository-option[data-state=error] .repo-status { color: var(--error); }
+.repository-menu-empty { padding: 20px 10px; text-align: center; color: var(--weak); font-size: 13px; }
+.repo-link-button { padding-inline: 8px; }
 .picker { display: flex; position: relative; align-items: center; color: var(--weak); }
 .picker span { position: absolute; left: 39px; font-size: 13px; }
 .picker .icon { position: absolute; left: 13px; width: 18px; height: 18px; color: var(--primary); }
@@ -814,6 +851,7 @@ dialog .panel-foot { bottom: 0; padding: 18px 24px 24px; justify-content: flex-e
   .picker span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .picker :is(#repository, #branch) { padding-inline: 39px 28px; font-size: 14px; }
   .picker::after { right: 12px; }
+  .repository-picker { min-width: 0; }
 }
 @media (min-width: 760px) and (max-width: 1020px) {
   .toolbar-actions .icon { display: none; }
@@ -828,6 +866,8 @@ dialog .panel-foot { bottom: 0; padding: 18px 24px 24px; justify-content: flex-e
   .toolbar { grid-template-columns: 1.2fr 1fr; margin-bottom: 12px; }
   .toolbar-actions { grid-column: 1/-1; }
   .toolbar-actions .button { flex: 1; }
+  .repo-link-button span { display: none; }
+  .repo-link-button { flex: 0 0 38px !important; padding-inline: 0 !important; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; padding-block: 14px; }
   .metric:nth-child(3) { border-left: none; }
   .metric p { margin: 2px 0 0; }

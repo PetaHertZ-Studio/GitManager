@@ -1,5 +1,6 @@
 """Review optional Agent-related files using a tool-free loopback model request."""
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ LANGUAGES = {".js": "js", ".jsx": "js", ".ts": "js", ".tsx": "js", ".ets": "js",
              ".c": "native", ".cpp": "native", ".h": "native", ".cs": "dotnet"}
 SENSITIVE_PATH = re.compile(r"(?:\.p12|\.pem|\.p8|\.key|\.keystore)$", re.IGNORECASE)
 SENSITIVE_NAME = re.compile(r"(?:^|[._-])(secret|secrets|credential|credentials|password|passwd|token|auth)(?:[._-]|$)", re.IGNORECASE)
+AGENT_NAME_HINT = re.compile(r"(?:agent|assistant|prompt|instruction|guidance|memory|session|transcript|history|context|note|guide)", re.IGNORECASE)
 SKIP_SEARCH_DIRS = {"node_modules", "vendor", ".venv", ".build", "build", "dist", ".cache"}
 REGULAR = {"100644", "100755"}
 DEFAULT_DISCLOSURE = "documents"
@@ -61,7 +63,8 @@ def protected(path):
 
 def agent_hint(path):
     parts = Path(path.casefold()).parts
-    return any(part in AGENT_DIRS for part in parts) or Path(path.casefold()).name in AGENT_FILES or parts[:2] in {
+    name = Path(path.casefold()).name
+    return any(part in AGENT_DIRS for part in parts) or name in AGENT_FILES or AGENT_NAME_HINT.search(name) or parts[:2] in {
         (".github", "agents"), (".github", "instructions"), (".github", "prompts"),
     }
 
@@ -90,7 +93,7 @@ def ignored_agent_paths(root):
             continue
 
 
-def inspect(root, branch, actions, remote_sha, all_candidates=True):
+def inspect(root, branch, actions, remote_sha, all_candidates=True, agent_only=False):
     path = branch["path"]
     sha = branch["sha"]
     candidates = defaultdict(lambda: {"states": set(), "blobs": set(), "size": 0})
@@ -102,6 +105,8 @@ def inspect(root, branch, actions, remote_sha, all_candidates=True):
         header, _, name = row.partition("\t")
         mode, kind, oid, size = header.split()
         project.append(name)
+        if agent_only and name != ".gitignore" and not agent_hint(name):
+            continue
         if "release" in actions or ("push" in actions and remote_sha is None):
             item = candidates[name]
             item["states"].add("release" if "release" in actions else "outgoing")
@@ -117,6 +122,8 @@ def inspect(root, branch, actions, remote_sha, all_candidates=True):
                 continue
             _, mode, _, oid, _ = line.split()
             name = next(rows)
+            if agent_only and name != ".gitignore" and not agent_hint(name):
+                continue
             item = candidates[name]
             item["states"].add("outgoing")
             if mode in REGULAR:
@@ -124,6 +131,8 @@ def inspect(root, branch, actions, remote_sha, all_candidates=True):
     if path:
         base = Path(path)
         for row in repo.read_changes(base):
+            if agent_only and row["path"] != ".gitignore" and not agent_hint(row["path"]):
+                continue
             candidates[row["path"]]["states"].add("working:" + row["status"])
         if all_candidates:
             possible = sorted(set(ignored_agent_paths(base)) - set(candidates))
@@ -238,7 +247,7 @@ def review(root, branch, actions, remote_sha, routing=None, disclosure=DEFAULT_D
     if len(custom_prompt.encode("utf-8")) > 12 * 1024:
         raise repo.Problem("自定义 Agent 文件审核提示词不能超过 12 KiB。")
     token = snapshot(root, branch, actions, remote_sha)
-    candidates, project = inspect(root, branch, actions, remote_sha)
+    candidates, project = inspect(root, branch, actions, remote_sha, agent_only=True)
     rules = gitignore(branch["path"])
 
     prepared, records = [], []
@@ -272,8 +281,15 @@ def review(root, branch, actions, remote_sha, routing=None, disclosure=DEFAULT_D
         batch.append(item)
     if batch:
         batches.append(batch)
-    for batch in batches:
-        ignored_paths = gateway_review(model, effort, [item[1] for item in batch], disclosure, custom_prompt)
+    def review_batch(batch):
+        return gateway_review(model, effort, [item[1] for item in batch], disclosure, custom_prompt)
+
+    if batches:
+        with ThreadPoolExecutor(max_workers=min(4, len(batches)), thread_name_prefix="agent-review") as review_workers:
+            outputs = list(review_workers.map(review_batch, batches))
+    else:
+        outputs = []
+    for batch, ignored_paths in zip(batches, outputs):
         valid_paths = {item[1]["path"] for item in batch}
         invalid = sorted(set(ignored_paths) - valid_paths)
         if invalid:

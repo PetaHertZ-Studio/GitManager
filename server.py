@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -37,6 +37,7 @@ PRIVATE = (".env", ".codex", ".agents", ".ssh")
 PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 MCP_CALL_WORKERS = 4
 SQLITE_TIMEOUT = 15
+REPOSITORY_LIST_TIMEOUT = 2.0
 
 
 def ident():
@@ -80,6 +81,7 @@ class Store:
         self.path = self.dir / "dashboard.sqlite3"
         self.schema_lock = self.dir / ".dashboard.sqlite3.schema.lock"
         self.sync_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="remote-sync")
+        self.repository_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="repository-list")
         self.sync_checks = {}
         with self.schema_initialization_lock():
             with self.connect() as db:
@@ -153,7 +155,31 @@ class Store:
     def list_repositories(self):
         with self.connect() as db:
             items = db.execute("SELECT data FROM repository ORDER BY id != 'whiskymac', rowid").fetchall()
-        return {"repositories": [decode(r["data"]) for r in items], "system_language": project_import.system_language()}
+        entries = [decode(row["data"]) for row in items]
+
+        def enrich(entry):
+            try:
+                root = repo.resolve_repo(entry)
+                changes = repo.read_changes(root)
+                remotes = repo.git(root, "remote").splitlines()
+                remote_url = repo.remote_url(root, remotes[0]) if len(remotes) == 1 else None
+                entry.update(changes=len(changes), clean=not changes, remote_url=remote_url,
+                             web_url=repo.web_url(remote_url) if remote_url else None)
+            except (OSError, repo.Problem) as exc:
+                entry.update(changes=None, clean=None, remote_url=None, web_url=None, status_error=repo.safe_error(exc))
+            return entry
+
+        futures = [self.repository_workers.submit(enrich, entry) for entry in entries]
+        done, _ = wait(futures, timeout=REPOSITORY_LIST_TIMEOUT)
+        repositories = []
+        for entry, future in zip(entries, futures):
+            if future in done:
+                repositories.append(future.result())
+            else:
+                entry.update(changes=None, clean=None, remote_url=None, web_url=None,
+                             status_error="读取 Git 状态超时，选择仓库后会重试。")
+                repositories.append(entry)
+        return {"repositories": repositories, "system_language": project_import.system_language()}
 
     def rename_repository(self, repo_id, label):
         label = label.strip()
@@ -745,8 +771,6 @@ class Store:
                     raise repo.Problem("远程有本地未包含的提交，无法快进。")
                 trees = (refs.get("HEAD"), item["sha"])
                 ci = repo.workflow_checks(root, trees, "branch", target["ref"].removeprefix("refs/heads/"), entry["profile"] == "whiskymac") if slug else []
-                if "commit" in actions and any(f.startswith(".github/workflows/") for f in files):
-                    raise repo.Problem("提交涉及 GitHub 工作流。请先单独提交，再审核推送。")
                 revision = f"{remote_sha}..{item['sha']}" if remote_sha else item["sha"]
                 pending = repo.git(root, "log", "--max-count=30", "--oneline", revision).splitlines() if revision else []
                 count = int(repo.git(root, "rev-list", "--count", revision).strip()) if revision else 0
@@ -1036,6 +1060,7 @@ TOOLS = [
           "prompt": STRING}, ("repo_id", "branch", "actions")),
     tool("list_dashboard_models", "List Magpie models and supported reasoning efforts for the dashboard.", {}, read=True),
     tool("open_magpie", "Open the installed local Magpie app on the user's click.", {}),
+    tool("reveal_repository", "Reveal a registered repository directory in Finder on macOS.", {"repo_id": STRING}, ("repo_id",)),
     tool("run_dashboard_model", "Ask the selected Magpie model for structured Git advice or text, without executing model output.",
          {"task": STRING, "model": STRING, "effort": STRING, "prompt": STRING}, ("task", "model", "effort", "prompt")),
     tool("git_diagnostic_context", "Read a bounded diagnostic snapshot of the selected Git worktree.",
@@ -1078,6 +1103,15 @@ TOOLS = [
 ]
 
 
+def reveal_repository(store, repo_id):
+    if sys.platform != "darwin":
+        raise repo.Problem("在 macOS 上才能在 Finder 中显示仓库。")
+    entry = store.repository(repo_id)
+    root = repo.resolve_repo(entry)
+    repo.run(["/usr/bin/open", "-R", str(root)], timeout=10)
+    return {"path": str(root), "opened": True}
+
+
 def serve(store, agent_only):
     handlers = {
         "list_repositories": store.list_repositories, "register_repository": store.register,
@@ -1092,6 +1126,7 @@ def serve(store, agent_only):
         "review_agent_files": store.review_agent_files,
         "list_dashboard_models": model_gateway.settings_catalogue, "run_dashboard_model": model_gateway.generate_for_task,
         "open_magpie": model_gateway.open_magpie,
+        "reveal_repository": lambda repo_id: reveal_repository(store, repo_id),
         "git_diagnostic_context": store.git_diagnostic_context,
         "inspect_repository": store.inspect, "repository_sync": store.repository_sync, "preview_notes": store.preview_notes,
         "describe_commit_selection": store.describe_commit_selection, "resolve_coauthor": commit_metadata.coauthor,

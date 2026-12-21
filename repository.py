@@ -136,6 +136,8 @@ def branches(repo, *, root=None):
     result = []
     for line in raw.splitlines():
         name, sha, remote, ref = line.split("\0")
+        if SHA.fullmatch(sha) and not sha.strip("0"):
+            sha = None
         result.append({"name": name, "sha": sha, "path": trees.get(name), "remote": remote, "ref": ref})
     existing = {branch["name"] for branch in result}
     for name in unborn.keys() - existing:
@@ -158,8 +160,24 @@ def select_branch(repo, branch_name):
 def read_changes(path):
     if not path:
         return []
-    raw = git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
-    return [{"status": row[:2], "path": row[3:]} for row in raw.split("\0") if row]
+    try:
+        raw = git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+        return [{"status": row[:2], "path": row[3:]} for row in raw.split("\0") if row]
+    except Problem as exc:
+        # An initialized repository with an unborn or damaged HEAD can make
+        # `git status` fail before it prints the working-tree entries. Keep the
+        # dashboard usable and expose the index/untracked files as a safe
+        # fallback. Commit validation still checks the HEAD again before write.
+        if not re.search(r"(?:bad object HEAD|failed to resolve HEAD)", str(exc), re.IGNORECASE):
+            raise
+        indexed = []
+        for row in git(path, "ls-files", "--stage", "-z").split("\0"):
+            if "\t" in row:
+                indexed.append(row.split("\t", 1)[1])
+        untracked = [name for name in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
+        entries = [{"status": "A ", "path": name} for name in indexed]
+        entries.extend({"status": "??", "path": name} for name in untracked if name not in set(indexed))
+        return entries
 
 
 def assert_normal(path):
@@ -315,8 +333,25 @@ def github_slug(url):
     return match[1].removesuffix(".git")
 
 
+def web_url(url):
+    """Return a browser URL for common HTTPS and SSH remotes."""
+    if not isinstance(url, str):
+        return None
+    if url.startswith("https://"):
+        return url.removesuffix(".git").split("#", 1)[0].split("?", 1)[0]
+    match = re.fullmatch(r"(?:ssh://[^@]+@|[^@]+@)([^:/]+)(?::\d+)?[:/](.+?)(?:\.git)?", url)
+    if match:
+        return "https://" + match[1] + "/" + match[2]
+    return None
+
+
 def workflow_checks(root, trees, mode, branch, whisky=False, *, release_slug=None, prerelease=False):
-    """Allow only audited CI for branch pushes and reject other candidate automation."""
+    """Audit workflows triggered by a branch push or release.
+
+    Ordinary branch CI is returned for the Push preview. Workflows that look
+    like release, deployment, or chained automation remain blocked because
+    they can create side effects outside the reviewed plan.
+    """
     if mode not in ("branch", "release"):
         raise ValueError("unknown workflow mode")
     allowed = set()
@@ -352,7 +387,7 @@ def workflow_checks(root, trees, mode, branch, whisky=False, *, release_slug=Non
                     raise Problem(f"发布可能触发额外工作流：{name}。")
                 continue
             if {"workflow_run", "check_run", "check_suite", "status"} & trigger.keys():
-                raise Problem(f"推送可能间接触发工作流：{name}。")
+                raise Problem(f"推送可能间接触发计划之外的工作流：{name}。")
             if "push" not in trigger:
                 continue
             push = trigger["push"] or {}
@@ -368,7 +403,16 @@ def workflow_checks(root, trees, mode, branch, whisky=False, *, release_slug=Non
             if whisky and checksum in SAFE_CI:
                 allowed.add(str(data.get("name", name)))
                 continue
-            raise Problem(f"推送可能触发未审核的工作流：{name}。")
+            workflow_name = str(data.get("name", name))
+            risky = re.search(
+                r"(?i)(?:^\s*name\s*:\s*.*(?:release|deploy|publish)|^\s*(?:release|deploy|publish)\s*:)|"
+                r"(?:gh\s+release|softprops/action-gh-release|ncipollo/release-action|"
+                r"appleboy/ssh-action|aws\s+(?:s3|lambda)\b|vercel\s+deploy|netlify\s+deploy)",
+                body,
+            )
+            if risky:
+                raise Problem(f"推送可能触发计划之外的发布或部署工作流：{name}。")
+            allowed.add(workflow_name + " · " + checksum[:12] + "（Push 后运行）")
     return sorted(allowed)
 
 

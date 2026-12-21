@@ -165,6 +165,8 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 | --- | --- |
 | 推送到远程 | 确保本机 Git 已配置可用的 HTTPS 凭据或 SSH 密钥。服务不会弹出终端密码提示。 |
 | 新建 GitHub 仓库或发布 Release | 安装 GitHub CLI，用 `gh auth status` 确认登录及账号。检查 GitHub Actions 工作流还会用到 `/usr/bin/ruby`。 |
+
+Push 预览会列出当前分支会触发的普通 GitHub Actions 工作流，并把它们纳入 Push 确认。提交或推送可能触发发布、部署、链式 `workflow_run` 等额外副作用时，计划会停止并要求先单独处理工作流。
 | 构建安装包 | 内置构建流程仅适用于指定目录下的 WhiskyMac 项目，普通仓库无需配置。 |
 
 ### 将已确认的计划交给 Codex
