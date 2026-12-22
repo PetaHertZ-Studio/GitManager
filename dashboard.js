@@ -25,7 +25,7 @@ const disclosurePromptDefaults = new Map([
 const defaultDisclosure = "documents";
 const state = {
   mcp: null, dbRef: null, permissions: null, comments: null, sample: null, prefs: { repos: {} },
-  repositories: [], view: null, selectedFiles: new Set(), prepared: null, ticket: null,
+  repositories: [], repositoryId: null, view: null, selectedFiles: new Set(), prepared: null, ticket: null,
   selectedAuthors: new Set(), customAuthors: new Map(),
   jobId: null, watching: null, jobListRequest: 0, noteChannel: null, revision: 0, prefsGeneration: 0,
   loadPending: false, lastInspection: 0, planning: false, dispatching: false, sendingAgent: false, jobs: [],
@@ -104,7 +104,7 @@ function savePrefs() {
     repos: {
       ...state.prefs.repos,
       [repo]: {
-        branch: $("branch").value,
+        branch: state.view.selected.name,
         channel: $("channel").value,
         distribution: $("distribution").value,
         ignoreAgent: $("ignore-agent-files").checked,
@@ -141,88 +141,6 @@ function options(select, values, chosen) {
   }
 }
 
-function repositoryState(entry) {
-  if (entry.status_error) return {state: "error", label: "无法读取"};
-  if (entry.changes === null || entry.changes === undefined) return {state: "unknown", label: "状态未知"};
-  if (entry.changes) return {state: "changed", label: entry.changes + " 项改动"};
-  return {state: "clean", label: "工作树干净"};
-}
-
-function paintRepositoryOptions(query = "") {
-  const area = $("repository-options");
-  const current = $("repository").value;
-  const normalized = query.trim().toLowerCase();
-  const matches = state.repositories.filter((entry) => [entry.label, entry.path].some((value) =>
-    String(value || "").toLowerCase().includes(normalized)));
-  area.replaceChildren();
-  if (!matches.length) {
-    area.append(node("p", "没有匹配的仓库", "repository-menu-empty"));
-    return;
-  }
-  for (const entry of matches) {
-    const button = node("button", undefined, "repository-option");
-    const status = repositoryState(entry);
-    button.type = "button";
-    button.dataset.repoId = entry.id;
-    button.dataset.state = status.state;
-    button.setAttribute("role", "option");
-    button.setAttribute("aria-selected", String(entry.id === current));
-    button.append(node("strong", entry.label), node("small", entry.path || "本机仓库"), node("span", status.label, "repo-status"));
-    button.addEventListener("click", () => selectRepository(entry.id));
-    area.append(button);
-  }
-}
-
-function updateRepositoryTrigger() {
-  const entry = state.repositories.find((item) => item.id === $("repository").value);
-  if (!entry) {
-    $("repository-label").textContent = "选择仓库";
-    return;
-  }
-  const status = repositoryState(entry);
-  $("repository-label").textContent = entry.label;
-  $("repository-label").title = [entry.label, status.label].join(" · ");
-  $("repository-trigger").dataset.state = status.state;
-  $("repository-trigger").setAttribute("aria-label", `仓库 ${entry.label}，${status.label}`);
-}
-
-function updateRepositoryActions() {
-  const entry = state.repositories.find((item) => item.id === $("repository").value);
-  const remote = $("open-repository-web");
-  const finder = $("reveal-repository");
-  remote.hidden = !entry;
-  remote.disabled = !entry?.web_url;
-  remote.title = entry?.web_url ? "打开远程仓库" : "没有可识别的 GitHub 远程地址";
-  finder.hidden = !entry;
-  finder.disabled = !entry?.path;
-  updateRepositoryTrigger();
-  if (entry) paintRepositoryOptions($("repository-search").value);
-}
-
-function selectRepository(id) {
-  const select = $("repository");
-  if (!state.repositories.some((entry) => entry.id === id)) return;
-  if (select.value === id) {
-    toggleRepositoryMenu(false);
-    return;
-  }
-  select.value = id;
-  toggleRepositoryMenu(false);
-  updateRepositoryActions();
-  void loadRepo(id, state.prefs.repos[id]?.branch || "", true);
-}
-
-function toggleRepositoryMenu(open) {
-  const menu = $("repository-menu");
-  menu.hidden = !open;
-  $("repository-trigger").setAttribute("aria-expanded", String(open));
-  if (open) {
-    $("repository-search").value = "";
-    paintRepositoryOptions();
-    requestAnimationFrame(() => $("repository-search").focus());
-  }
-}
-
 function onConnection(copy, label, empty = false) {
   $("workspace").hidden = true;
   $("connection").hidden = false;
@@ -256,6 +174,8 @@ async function connect(promptForPermission = false, selectRepo = null) {
     const result = await call("list_repositories", {}, true);
     setPickerLanguage(result.system_language);
     state.repositories = result.repositories;
+    listUpdated = Date.now();
+    alertLine("repository-notice");
     if (!state.repositories.length) {
       onConnection("添加仓库后，即可查看分支、工作树和执行记录。", null, true);
       return;
@@ -264,9 +184,7 @@ async function connect(promptForPermission = false, selectRepo = null) {
     $("connection").hidden = true;
     $("refresh").disabled = false;
     const preferred = selectRepo || state.view?.repository.id || state.prefs.last || "whiskymac";
-    options($("repository"), state.repositories.map((r) => ({ id: r.id, label: r.label })), preferred);
-    updateRepositoryActions();
-    const id = $("repository").value;
+    const id = state.repositories.find(entry => entry.id === preferred)?.id || state.repositories[0].id;
     await loadRepo(id, state.prefs.repos[id]?.branch || "", true);
   } catch (error) {
     const detail = message(error);
@@ -286,6 +204,7 @@ async function loadRepo(id, branch, switchRepo = false) {
   $("refresh").disabled = true;
   alertLine("banner");
   if (switchRepo) {
+    state.repositoryId = id;
     alertLine("init-success");
     alertLine("special-git-sent");
     alertLine("remote-config-success");
@@ -294,6 +213,7 @@ async function loadRepo(id, branch, switchRepo = false) {
     renderRepo({ loading: true });
   } else {
     if (branch !== before?.selected.name) renderIndicators(null, "检查中…");
+    showBranchTarget(branch, true);
     updateFields();
   }
   let loaded = null;
@@ -303,6 +223,13 @@ async function loadRepo(id, branch, switchRepo = false) {
     if (request !== state.revision) return;
     changed = switchRepo || !before || before.selected.name !== view.selected.name;
     state.view = view;
+    // List counts belong to the registered worktree, not to a linked or unchecked branch.
+    const entry = currentRepository();
+    if (entry && view.selected.path === entry.path) {
+      entry.changes = view.changes.length;
+      entry.clean = !entry.changes;
+      delete entry.status_error;
+    }
     if (switchRepo) {
       const preferences = state.prefs.repos[id] ?? {};
       $("channel").value = preferences.channel || (view.selected.name === "Beta" ? "beta" : "stable");
@@ -345,7 +272,7 @@ async function loadRepo(id, branch, switchRepo = false) {
       resetJobView();
       renderRepo();
     } else if (before) {
-      $("branch").value = before.selected.name;
+      showBranchTarget(before.selected.name);
       if (branch === before.selected.name) renderIndicators(null, "读取失败");
       else renderIndicators(before);
     }
@@ -507,12 +434,11 @@ function renderRepo({ loading = false } = {}) {
   const view = state.view;
   const placeholder = loading ? "加载中…" : "—";
   renderIndicators(view, placeholder);
-  $("branch").disabled = !view;
-  $("branch").setAttribute("aria-busy", String(loading));
+  updateRepositoryActions();
+  showBranchTarget(view?.selected.name || (loading ? placeholder : "分支不可用"), loading);
   if (!view) {
     $("root-path").textContent = "本机仓库";
     $("root-path").removeAttribute("title");
-    $("branch").replaceChildren(new Option(loading ? placeholder : "分支不可用", ""));
     $("branch-list").replaceChildren();
     $("version-source").removeAttribute("title");
     $("release-availability").textContent = "保存 GitHub 草稿或公开发布";
@@ -528,7 +454,6 @@ function renderRepo({ loading = false } = {}) {
   const branch = view.selected;
   $("root-path").textContent = branch.path || view.repository.path;
   $("root-path").title = $("root-path").textContent;
-  options($("branch"), view.branches.map((b) => ({ id: b.name, label: b.name })), branch.name);
   paintBranches(view);
   $("head").textContent = branch.sha ? short(branch.sha) : "尚无提交";
   $("checkout").textContent = !branch.sha ? "选择文件后即可首次提交"
@@ -561,10 +486,9 @@ function paintBranches(view) {
     row.value = branch.name;
     row.setAttribute("aria-pressed", String(view.selected.name === branch.name));
     row.querySelector(".branch-name").textContent = branch.name;
-    row.querySelector(".branch-state").textContent = branch.name === view.current_branch
-      ? "当前工作分支" : branch.path ? "已检出" : "未检出";
-    const upstream = [branch.remote, branch.ref?.replace(/^refs\/heads\//, "")].filter(Boolean).join("/");
-    row.querySelector(".branch-detail").textContent = [branch.sha ? short(branch.sha) : "尚无提交", upstream].filter(Boolean).join(" · ");
+    const info = branchInfo(branch, view.current_branch);
+    row.querySelector(".branch-state").textContent = info.status;
+    row.querySelector(".branch-detail").textContent = info.detail;
     fragment.append(row);
   }
   list.append(fragment);
@@ -695,26 +619,6 @@ async function addAuthor() {
   }
 }
 
-async function openRepositoryWeb() {
-  const entry = state.repositories.find((item) => item.id === $("repository").value);
-  if (!entry?.web_url) return;
-  window.open(entry.web_url, "_blank", "noopener,noreferrer");
-}
-
-async function revealRepository() {
-  const entry = state.repositories.find((item) => item.id === $("repository").value);
-  if (!entry) return;
-  const button = $("reveal-repository");
-  button.disabled = true;
-  try {
-    await call("reveal_repository", {repo_id: entry.id}, true);
-  } catch (error) {
-    alertLine("banner", message(error));
-  } finally {
-    button.disabled = !entry.path;
-  }
-}
-
 function updateFields() {
   if (state.view && !state.view.selected.sha) {
     const push = fields.find((field) => field.value === "push");
@@ -725,7 +629,7 @@ function updateFields() {
   $("workspace").setAttribute("aria-busy", String(state.loadPending));
   $("operations").disabled = !state.view || state.loadPending;
   $("refresh-job").disabled = !state.view || state.loadPending;
-  activityToggle.disabled = !state.view || state.view.repository.id !== $("repository").value;
+  activityToggle.disabled = !state.view || state.view.repository.id !== state.repositoryId;
   $("open-integration").disabled = !state.view?.selected.sha || state.loadPending;
   $("open-special-git").disabled = !state.view || state.loadPending;
   updateCommitPromptSummary();
@@ -1846,37 +1750,8 @@ $("connect").addEventListener("click", async () => {
 window.addEventListener("focus", refreshOnReturn);
 document.addEventListener("visibilitychange", refreshOnReturn);
 $("refresh").addEventListener("click", () => {
-  if (state.view) void loadRepo(state.view.repository.id, $("branch").value);
-  else void connect(false, $("repository").value);
-});
-$("repository").addEventListener("change", () => {
-  const id = $("repository").value;
-  updateRepositoryActions();
-  void loadRepo(id, state.prefs.repos[id]?.branch || "", true);
-});
-$("repository-trigger").addEventListener("click", () => toggleRepositoryMenu($("repository-menu").hidden));
-$("repository-search").addEventListener("input", () => paintRepositoryOptions($("repository-search").value));
-$("repository-search").addEventListener("keydown", (event) => {
-  if (event.key === "Escape") toggleRepositoryMenu(false);
-});
-document.addEventListener("click", (event) => {
-  if (!$("repository-picker").contains(event.target)) toggleRepositoryMenu(false);
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("repository-menu").hidden) {
-    toggleRepositoryMenu(false);
-    $("repository-trigger").focus();
-  }
-});
-$("open-repository-web").addEventListener("click", openRepositoryWeb);
-$("reveal-repository").addEventListener("click", revealRepository);
-$("branch").addEventListener("change", () => void loadRepo($("repository").value, $("branch").value));
-$("branch-list").addEventListener("click", event => {
-  const row = event.target.closest(".branch-item");
-  if (!row || state.loadPending || row.value === $("branch").value) return;
-  $("branch").value = row.value;
-  $("branch").dispatchEvent(new Event("change"));
-  $("branch").focus({ preventScroll: true });
+  if (state.view) void loadRepo(state.view.repository.id, state.view.selected.name);
+  else void connect(false, state.repositoryId);
 });
 for (const id of ["add-repo", "first-repo"]) {
   $(id).addEventListener("click", () => {

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -37,7 +37,6 @@ PRIVATE = (".env", ".codex", ".agents", ".ssh")
 PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 MCP_CALL_WORKERS = 4
 SQLITE_TIMEOUT = 15
-REPOSITORY_LIST_TIMEOUT = 2.0
 
 
 def ident():
@@ -81,7 +80,6 @@ class Store:
         self.path = self.dir / "dashboard.sqlite3"
         self.schema_lock = self.dir / ".dashboard.sqlite3.schema.lock"
         self.sync_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="remote-sync")
-        self.repository_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="repository-list")
         self.sync_checks = {}
         with self.schema_initialization_lock():
             with self.connect() as db:
@@ -155,31 +153,11 @@ class Store:
     def list_repositories(self):
         with self.connect() as db:
             items = db.execute("SELECT data FROM repository ORDER BY id != 'whiskymac', rowid").fetchall()
-        entries = [decode(row["data"]) for row in items]
-
-        def enrich(entry):
-            try:
-                root = repo.resolve_repo(entry)
-                changes = repo.read_changes(root)
-                remotes = repo.git(root, "remote").splitlines()
-                remote_url = repo.remote_url(root, remotes[0]) if len(remotes) == 1 else None
-                entry.update(changes=len(changes), clean=not changes, remote_url=remote_url,
-                             web_url=repo.web_url(remote_url) if remote_url else None)
-            except (OSError, repo.Problem) as exc:
-                entry.update(changes=None, clean=None, remote_url=None, web_url=None, status_error=repo.safe_error(exc))
-            return entry
-
-        futures = [self.repository_workers.submit(enrich, entry) for entry in entries]
-        done, _ = wait(futures, timeout=REPOSITORY_LIST_TIMEOUT)
-        repositories = []
-        for entry, future in zip(entries, futures):
-            if future in done:
-                repositories.append(future.result())
-            else:
-                entry.update(changes=None, clean=None, remote_url=None, web_url=None,
-                             status_error="读取 Git 状态超时，选择仓库后会重试。")
-                repositories.append(entry)
-        return {"repositories": repositories, "system_language": project_import.system_language()}
+        # Do not scan every registered worktree during connection startup.
+        # A single iCloud or external-disk placeholder can make Git block or
+        # fail while the picker itself only needs the saved repository entries.
+        return {"repositories": [decode(row["data"]) for row in items],
+                "system_language": project_import.system_language()}
 
     def rename_repository(self, repo_id, label):
         label = label.strip()

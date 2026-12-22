@@ -67,6 +67,8 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 如果项目还没有 Git 仓库，选择「添加仓库 → 初始化仓库」。拖入一个已有文件夹，点「预览初始化」，核对目录与初始分支后点「确认初始化」。这一步只在本机创建并登记仓库。
 
+点击顶部的仓库名，按名称或目录搜索，或用「有改动」筛选登记目录中有变更的仓库。右侧刷新按钮可重新读取列表状态。「目标分支」支持搜索分支名和上游。两个菜单都可以用 ↑ ↓ 移动、Enter 选择、Esc 收起。
+
 <details>
 <summary>批量扫描、修改显示名称和移除仓库</summary>
 
@@ -207,6 +209,7 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
 
 - `style.css`
 - `dashboard.js`
+- `target-picker.js`
 - `file-picker-language.js`
 - `integration-ui.js`
 - `special-git.js`
@@ -234,7 +237,7 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
       "server": "git-dashboard",
       "tools": [
         "list_repositories", "register_repository", "pick_project_paths", "preview_project_import", "import_projects",
-        "rename_repository", "preview_repository_removal", "remove_repository",
+        "rename_repository", "preview_repository_removal", "remove_repository", "reveal_repository",
         "preview_repository_init", "initialize_repository", "inspect_repository", "repository_sync",
         "preview_remote_add", "add_remote", "list_github_remote_owners", "preview_github_remote", "create_github_remote",
         "review_agent_files", "list_dashboard_models", "run_dashboard_model", "open_magpie", "git_diagnostic_context",
@@ -266,6 +269,8 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
 ```
 
 如果提示 `MCP hub is off`，在 **Library → MCP** 打开 [MCP router](https://usemagpie.ai/docs/mcp-router)，再重新连接。
+
+**显示 `mmap failed: Resource deadlock avoided`？** 这是 Git 读取本机文件失败，常见于 iCloud Drive、网盘或外置磁盘上的文件仍是占位文件。请在 Finder 中对仓库选择「始终保留在本机」，等待文件下载完成后再点「刷新状态」。看板连接仓库时不会再扫描所有已登记仓库，单个慢仓库也不会阻塞入口。
 
 **为什么选了分支却不能提交？** 选择目标分支不会切换本机工作树。请先在本机检出该分支或为它创建工作树，再点「刷新状态」。
 

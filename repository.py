@@ -62,7 +62,10 @@ def run(argv, *, cwd=None, env=None, timeout=30, input_text=None, optional=False
     except OSError as exc:
         raise Problem(safe_error(exc)) from exc
     if result.returncode and not optional:
-        raise Problem(safe_error(result.stderr.strip() or result.stdout.strip() or f"退出码 {result.returncode}"))
+        detail = result.stderr.strip() or result.stdout.strip() or f"退出码 {result.returncode}"
+        if re.search(r"mmap failed|Resource deadlock avoided", detail, re.IGNORECASE):
+            raise Problem("Git 无法读取本机文件。仓库或其中的文件可能仍是 iCloud Drive、网盘或外置磁盘上的占位文件。请在 Finder 中将仓库设为‘始终保留在本机’，等待下载完成后再刷新。")
+        raise Problem(safe_error(detail))
     return result if optional else result.stdout
 
 

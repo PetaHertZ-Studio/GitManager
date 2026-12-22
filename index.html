@@ -15,6 +15,7 @@
   <script src="model-settings.js" defer></script>
   <script src="remote-config.js" defer></script>
   <script src="commit-prompt.js" defer></script>
+  <script src="target-picker.js" defer></script>
   <script src="repository-manager.js" defer></script>
 </head>
 <body>
@@ -30,6 +31,8 @@
     <symbol id="icon-changed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor" stroke="none" opacity=".15"/><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></symbol>
     <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1.1 6.5M3 5v5h5m4-3v5l3.5 2"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-repository" viewBox="0 0 24 24"><path d="M5 19V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h2m10-4v4h-3"/><path d="M11 17v5l2-1.5 2 1.5v-5M9 7h6"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
   </svg>
   <header class="app-bar">
@@ -67,33 +70,24 @@
 
     <div id="workspace" hidden>
       <section class="toolbar" aria-label="仓库和分支">
-        <div class="repository-picker" id="repository-picker">
-          <select id="repository" aria-hidden="true" tabindex="-1"></select>
-          <button class="picker-trigger" id="repository-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="repository-menu">
-            <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
-            <span class="picker-trigger-copy"><small>仓库</small><strong id="repository-label">选择仓库</strong></span>
-            <svg class="icon picker-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+        <div class="target-switchers">
+          <button class="switch-trigger" id="repository-trigger" type="button" popovertarget="repository-menu"
+                  aria-controls="repository-menu" aria-expanded="false" aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="#icon-repository"/></svg>
+            <span class="switch-label">
+              <small>仓库<span id="repository-status" class="switch-status" hidden></span></small>
+              <strong id="repository-label">选择仓库</strong>
+            </span>
+            <svg class="icon switch-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg>
           </button>
-          <div id="repository-menu" class="repository-menu" role="listbox" aria-label="选择仓库" hidden>
-            <div class="repository-menu-tools">
-              <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
-              <input id="repository-search" type="search" aria-label="搜索仓库" placeholder="搜索仓库" autocomplete="off">
-            </div>
-            <div id="repository-options" class="repository-options"></div>
-          </div>
+          <button class="switch-trigger" id="branch-trigger" type="button" popovertarget="branch-menu"
+                  aria-controls="branch-menu" aria-expanded="false" aria-haspopup="dialog" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
+            <span class="switch-label"><small>目标分支</small><strong id="branch-label">选择分支</strong></span>
+            <svg class="icon switch-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg>
+          </button>
         </div>
-        <label class="picker">
-          <span>目标分支</span>
-          <svg class="icon" aria-hidden="true"><use href="#icon-branch"/></svg>
-          <select id="branch"></select>
-        </label>
         <div class="toolbar-actions">
-          <button class="button quiet repo-link-button" id="open-repository-web" type="button" hidden disabled title="打开远程仓库">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m-1-5-9 9M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg><span>远程</span>
-          </button>
-          <button class="button quiet repo-link-button" id="reveal-repository" type="button" hidden disabled title="在 Finder 中显示本地仓库">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M7 12h10m-5-3v6"/></svg><span>Finder</span>
-          </button>
           <button class="button" id="add-repo" type="button">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加仓库
           </button>
@@ -109,13 +103,62 @@
         </div>
       </section>
 
+      <div class="switch-menu" id="repository-menu" popover="auto" role="dialog" aria-label="切换仓库">
+        <div class="switch-search">
+          <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+          <input id="repository-search" type="text" role="combobox" aria-controls="repository-options" aria-expanded="false"
+                 aria-autocomplete="list" aria-label="搜索仓库" placeholder="搜索仓库名称或路径" autocomplete="off" spellcheck="false" autofocus>
+          <button type="button" class="switch-clear" aria-label="清空仓库搜索" hidden><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+        </div>
+        <div class="switch-filters" role="group" aria-label="按改动筛选">
+          <button type="button" aria-pressed="true" data-filter="all">全部 <span></span></button>
+          <button type="button" aria-pressed="false" data-filter="changed">有改动 <span></span></button>
+          <button type="button" id="repository-refresh" title="刷新仓库状态" aria-label="刷新仓库状态">
+            <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>
+          </button>
+        </div>
+        <p id="repository-notice" class="fine" role="status" hidden></p>
+        <div class="switch-list" id="repository-options" role="listbox" aria-label="本机仓库"></div>
+        <div class="switch-empty" hidden><p></p><button type="button" class="button quiet">重置筛选</button></div>
+        <div class="switch-foot"><span class="switch-count" role="status"></span><span class="switch-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 切换</span></div>
+      </div>
+      <div class="switch-menu" id="branch-menu" popover="auto" role="dialog" aria-label="切换目标分支">
+        <div class="switch-search">
+          <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+          <input id="branch-search" type="text" role="combobox" aria-controls="branch-options" aria-expanded="false"
+                 aria-autocomplete="list" aria-label="搜索本地分支" placeholder="搜索分支名称或上游" autocomplete="off" spellcheck="false" autofocus>
+          <button type="button" class="switch-clear" aria-label="清空分支搜索" hidden><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+        </div>
+        <div class="switch-list" id="branch-options" role="listbox" aria-label="本地分支"></div>
+        <div class="switch-empty" hidden><p>没有匹配的分支</p><button type="button" class="button quiet">清空搜索</button></div>
+        <div class="switch-foot"><span class="switch-count" role="status"></span><span>只切换目标，不检出分支</span></div>
+      </div>
+      <template id="switch-option">
+        <div class="switch-option" role="option">
+          <svg class="icon switch-glyph" aria-hidden="true"><use/></svg>
+          <div class="switch-copy"><strong></strong><small dir="rtl"><bdi dir="ltr"></bdi></small></div>
+          <span class="switch-status"></span>
+          <svg class="icon switch-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>
+        </div>
+      </template>
+
       <div class="metrics" aria-label="Git 状态">
         <section class="metric">
-          <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 14V3h8l5 5v9H8zM15 3v6h6M4 7v14h13"/></svg>工作树</h2>
+          <div class="metric-head">
+            <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 14V3h8l5 5v9H8zM15 3v6h6M4 7v14h13"/></svg>工作树</h2>
+            <button class="button quiet repo-link-button" id="reveal-repository" type="button" disabled aria-label="在 Finder 中显示本地仓库" title="在 Finder 中显示本地仓库">
+              <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>Finder</span>
+            </button>
+          </div>
           <p id="worktree" class="indicator" role="status">—</p><small id="change-summary">—</small>
         </section>
         <section class="metric">
-          <h2><svg class="icon" aria-hidden="true"><use href="#icon-cloud"/></svg>远程同步</h2>
+          <div class="metric-head">
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-cloud"/></svg>远程同步</h2>
+            <button class="button quiet repo-link-button" id="open-repository-web" type="button" disabled aria-label="打开远程仓库" title="打开远程仓库">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m-1-5-9 9M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg><span>打开远程</span>
+            </button>
+          </div>
           <p id="sync" class="indicator" role="status">—</p><small id="sync-detail">—</small>
           <button type="button" class="button quiet" id="open-remote-config" aria-haspopup="dialog" aria-controls="remote-config-dialog" hidden>配置远程</button>
         </section>
@@ -515,7 +558,7 @@
             <button type="button" class="button quiet" id="special-git-copy">复制请求</button>
           </div>
           <textarea class="mono" id="special-git-prompt" aria-label="将发给 Codex 的内容" rows="5" readonly></textarea>
-          <label class="choice-field"><input type="checkbox" id="special-git-repair"><span>允许 Codex 修复相关本地文件</span></label>
+          <label class="choice-field"><input type="checkbox" id="special-git-repair"><span>确认允许 Codex 修改相关本地文件</span></label>
           <p id="special-git-status" class="fine" role="status"></p>
         </div>
       </div>
@@ -542,6 +585,7 @@
         </div>
         <div class="chat-actions">
           <button type="button" class="button quiet" id="special-git-options" aria-controls="special-git-preview" aria-expanded="false">预览请求</button>
+          <button type="button" class="button primary" id="special-git-confirm-repair" hidden>确认修复并交给 Codex</button>
           <button type="submit" class="button quiet" id="special-git-send">发给 Codex</button>
         </div>
       </footer>

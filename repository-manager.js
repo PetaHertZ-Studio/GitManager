@@ -17,7 +17,7 @@ function updateRepositoryManager() {
 }
 
 function openRepositoryManager() {
-  const current = state.repositories.find((entry) => entry.id === $("repository").value);
+  const current = currentRepository();
   if (!current || repositoryManager.busy) return;
   repositoryManager.entry = current;
   repositoryManager.plan = null;
@@ -46,10 +46,9 @@ async function runRepositoryChange(operation) {
 
 async function renameManagedRepository(entry) {
   const { repository } = await call("rename_repository", {repo_id: entry.id, label: $("manage-repo-name").value.trim()});
-  state.repositories = state.repositories.map((item) => item.id === repository.id ? repository : item);
+  state.repositories = state.repositories.map((item) => item.id === repository.id ? {...item, ...repository} : item);
   if (state.view?.repository.id === repository.id) state.view.repository = repository;
-  const select = $("repository");
-  options(select, state.repositories, select.value);
+  updateRepositoryActions();
   manageRepositoryDialog.close();
   alertLine("manage-repo-success", "显示名称已更新为「" + repository.label + "」。");
 }
@@ -88,7 +87,7 @@ async function applyManagedRepositoryRemoval(entry) {
   await connect(false, next);
   alertLine("manage-repo-success", result.recovery_path ? "已移除本机 Git。恢复路径 " + result.recovery_path
     : "已从面板移除「" + entry.label + "」。");
-  $(next ? "repository" : "first-repo").focus();
+  $(next ? "repository-trigger" : "first-repo").focus();
 }
 
 $("manage-repo").addEventListener("click", openRepositoryManager);

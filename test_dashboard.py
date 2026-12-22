@@ -231,6 +231,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(state["selected"]["sha"])
         self.assertEqual([item["path"] for item in state["changes"]], ["README.md"])
 
+    def test_mmap_deadlock_is_reported_as_a_local_file_availability_problem(self):
+        result = type("Result", (), {"returncode": 128, "stderr": "fatal: mmap failed: Resource deadlock avoided", "stdout": ""})()
+        with patch("repository.subprocess.run", return_value=result):
+            with self.assertRaisesRegex(git.Problem, "iCloud Drive、网盘或外置磁盘"):
+                git.run([git.GIT, "status"])
+
     def test_initialize_repository_refuses_stale_directory_and_existing_parent_repository(self):
         root = self.directory / "replace-me"
         root.mkdir()
@@ -979,7 +985,7 @@ jobs:
         def slow_model(**_):
             started.set()
             self.assertTrue(release.wait(3))
-            return {"diagnosis": "fixture"}
+            return {"diagnosis": "fixture", "repair_plan": "fixture repair plan"}
 
         with patch.object(server.sys, "stdin", Input()), patch.object(server.sys, "stdout", Output()), \
                 patch.object(server.model_gateway, "generate_for_task", side_effect=slow_model):
@@ -1084,20 +1090,12 @@ jobs:
             self.assertEqual(Store(self.directory / "fresh").list_repositories(),
                              {"repositories": [], "system_language": "zh-Hans-AU"})
 
-    def test_repository_list_includes_change_state_and_remote_web_url(self):
+    def test_repository_list_returns_saved_entries_without_scanning_worktrees(self):
         (self.source / "tracked").write_text("changed")
-        listed = self.store.list_repositories()["repositories"]
-        self.assertEqual(listed[0]["changes"], 1)
-        self.assertFalse(listed[0]["clean"])
-        self.assertEqual(listed[0]["remote_url"], str(self.remote))
-        self.assertIsNone(listed[0]["web_url"])
-        self.git("remote", "set-url", "origin", "git@github.com:example/project.git")
-        listed = self.store.list_repositories()["repositories"][0]
-        self.assertEqual(listed["web_url"], "https://github.com/example/project")
-        (self.source / "tracked").write_text("first")
-        listed = self.store.list_repositories()["repositories"][0]
-        self.assertEqual(listed["changes"], 0)
-        self.assertTrue(listed["clean"])
+        with patch.object(git, "read_changes", side_effect=AssertionError("list must not scan worktrees")):
+            listed = self.store.list_repositories()["repositories"]
+        self.assertEqual(listed[0]["path"], str(self.source))
+        self.assertNotIn("changes", listed[0])
 
     @patch("server.sys.platform", "darwin")
     @patch("server.repo.resolve_repo")
