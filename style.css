@@ -386,6 +386,15 @@ summary { padding: 8px 0; font-weight: 550; }
 summary::marker { color: var(--primary); }
 .file-actions, .note-actions, .authors { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .file-actions { gap: 4px; }
+#gitignore-dialog { width: min(700px, 100% - 24px); }
+#gitignore-dialog .panel-foot { flex-wrap: wrap; }
+#gitignore-editor { display: grid; gap: 14px; }
+.gitignore-paths { padding-top: 12px; border-top: 1px solid var(--line); }
+#gitignore-content, #gitignore-paths { line-height: 1.5; }
+#gitignore-diff { max-height: min(320px, 47dvh); }
+.gitignore-matches { padding: 0; margin: 0; max-height: 210px; overflow: auto; list-style: none; }
+.gitignore-matches li { display: grid; gap: 2px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+#gitignore-status:empty { display: none; }
 .file-search { position: relative; }
 .file-search .icon { width: 16px; height: 16px; color: var(--weak); position: absolute; left: 12px; top: 12px; }
 #file-filter { padding-inline: 36px 65px; }

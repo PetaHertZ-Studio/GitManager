@@ -24,6 +24,7 @@ import commit_metadata
 import commit_prompt
 import delivery
 import github_remote
+import gitignore_rules
 import integration
 import model_gateway
 import project_import
@@ -172,7 +173,7 @@ class Store:
 
     def assert_repository_idle(self, db, repo_id):
         if db.execute("SELECT 1 FROM job WHERE repo_id=? AND status IN ('queued','running')", (repo_id,)).fetchone():
-            raise repo.Problem("此仓库还有正在执行的任务，请在任务结束后移除。")
+            raise repo.Problem("此仓库还有正在执行的任务，请在任务结束后再操作。")
 
     def preview_repository_removal(self, repo_id, mode):
         if mode not in ("unregister", "remove_git"):
@@ -600,6 +601,98 @@ class Store:
         return {"branch": branch, "checked_out": True, "change_count": len(changes), "changes": safe_changes[:40],
                 "tracked_despite_ignore": safe_tracked[:24], "ignore_rules": "\n".join(public_rules)[:3500]}
 
+    def gitignore_branch(self, repo_id, branch, db=None):
+        selected = repo.select_branch(self.repository(repo_id, db), branch)
+        if not selected["path"]:
+            raise repo.Problem("请选择已检出到工作树的分支。")
+        return selected
+
+    def gitignore_last_write(self, db, repo_id, selected):
+        kind = self.gitignore_history_kind(repo_id, selected)
+        row = db.execute("SELECT data FROM dashboard_review WHERE kind=? AND created>=?",
+                         (kind, time.time() - 86400)).fetchone()
+        return decode(row["data"]) if row else None
+
+    @staticmethod
+    def gitignore_history_kind(repo_id, selected):
+        return "gitignore-applied:" + repo.fingerprint([repo_id, selected["name"], selected["path"]])
+
+    def read_gitignore(self, repo_id, branch):
+        selected = self.gitignore_branch(repo_id, branch)
+        current = gitignore_rules.read(selected["path"])
+        with self.connect() as db:
+            last_write = self.gitignore_last_write(db, repo_id, selected)
+        return {**current, "can_undo": bool(last_write and last_write["revision"] == current["revision"])}
+
+    def check_gitignore(self, repo_id, branch, paths):
+        selected = self.gitignore_branch(repo_id, branch)
+        return {"matches": gitignore_rules.check(selected["path"], paths)}
+
+    def preview_gitignore(self, repo_id, branch, revision, content=None, paths=None, undo=False):
+        selected = self.gitignore_branch(repo_id, branch)
+        current = gitignore_rules.read(selected["path"])
+        if current["revision"] != revision:
+            raise repo.Problem(".gitignore 已变化，请重新打开忽略规则。")
+        previous = current["content"]
+        checks = []
+        if undo:
+            if content is not None or paths:
+                raise repo.Problem("请单独预览撤销操作。")
+            with self.connect() as db:
+                last_write = self.gitignore_last_write(db, repo_id, selected)
+            if not last_write or last_write["revision"] != revision:
+                raise repo.Problem("当前 .gitignore 已变化，无法撤销上一次保存。")
+            after = last_write["previous"]
+        else:
+            after = gitignore_rules.from_editor(content, previous) if content is not None else previous
+            if paths:
+                after, checks = gitignore_rules.add_paths(selected["path"], after or "", paths,
+                                                        existing_rules=after == previous)
+            if after == "" and previous is None:
+                after = None
+            if after is not None:
+                gitignore_rules.checked_bytes(after)
+        if after == previous:
+            return {"review_id": None, "diff": "", "checks": checks}
+        plan = {"repo_id": repo_id, "branch": branch, "path": selected["path"], "sha": selected["sha"],
+                "revision": revision, "content": after, "checks": checks, "undo": undo}
+        return {"review_id": self.save_review("gitignore-edit", plan), "checks": checks,
+                "diff": gitignore_rules.diff(previous, after), "undo": undo}
+
+    def apply_gitignore(self, review_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT kind,created,data FROM dashboard_review WHERE id=?", (review_id,)).fetchone()
+            if not row or time.time() - row["created"] >= 3600:
+                raise repo.Problem("忽略规则预览已过期，请重新预览。")
+            if row["kind"] == "gitignore-completed":
+                return decode(row["data"])
+            if row["kind"] != "gitignore-edit":
+                raise repo.Problem("请先预览 .gitignore 变更。")
+            plan = decode(row["data"])
+            self.assert_repository_idle(db, plan["repo_id"])
+            selected = self.gitignore_branch(plan["repo_id"], plan["branch"], db)
+            path = selected["path"]
+            if path != plan["path"] or selected["sha"] != plan["sha"] or repo.active_branch(path) != plan["branch"]:
+                raise repo.Problem("工作树或分支已变化，请重新预览。")
+            repo.assert_normal(path)
+            current = gitignore_rules.read(path)
+            if current["revision"] != plan["revision"]:
+                raise repo.Problem(".gitignore 已变化，请重新打开忽略规则。")
+            checks = [{key: value for key, value in item.items() if key != "result"} for item in plan["checks"]]
+            if checks and checks != gitignore_rules.check(path, [item["path"] for item in checks]):
+                raise repo.Problem("所选文件的跟踪或忽略状态已变化，请重新预览。")
+            revision = gitignore_rules.write(path, plan["content"], expected=current["revision"])
+            kind = self.gitignore_history_kind(plan["repo_id"], selected)
+            db.execute("DELETE FROM dashboard_review WHERE kind=?", (kind,))
+            if not plan["undo"]:
+                undo = {"previous": current["content"], "revision": revision}
+                db.execute("INSERT INTO dashboard_review VALUES (?,?,?,?)", (ident(), kind, time.time(), encode(undo)))
+            result = {"content": plan["content"], "revision": revision, "can_undo": not plan["undo"]}
+            db.execute("UPDATE dashboard_review SET kind='gitignore-completed',data=? WHERE id=?",
+                       (encode(result), review_id))
+            return result
+
     def prepare_agent_ignore(self, entry, branch, plan, review_id, paths, disclosure, custom_prompt):
         audit = self.read_review(review_id, "agent")
         reviewed_disclosure = audit.get("disclosure", agent_review.DEFAULT_DISCLOSURE)
@@ -1001,7 +1094,8 @@ def tool(name, description, props, required=(), read=False):
             "annotations": {"readOnlyHint": read, "idempotentHint": read or name in ("start_job", "remove_repository"),
                             "openWorldHint": name not in ("list_repositories", "list_jobs", "get_job", "pick_project_paths",
                                                          "rename_repository", "preview_repository_removal", "remove_repository",
-                                                         "open_magpie")}}
+                                                         "open_magpie", "read_gitignore", "check_gitignore",
+                                                         "preview_gitignore", "apply_gitignore")}}
 
 
 TOOLS = [
@@ -1043,6 +1137,15 @@ TOOLS = [
          {"task": STRING, "model": STRING, "effort": STRING, "prompt": STRING}, ("task", "model", "effort", "prompt")),
     tool("git_diagnostic_context", "Read a bounded diagnostic snapshot of the selected Git worktree.",
          {"repo_id": STRING, "branch": STRING}, ("repo_id", "branch"), True),
+    tool("read_gitignore", "Read the root .gitignore and its revision in a registered worktree.",
+         {"repo_id": STRING, "branch": STRING}, ("repo_id", "branch"), True),
+    tool("check_gitignore", "Check literal relative paths for effective Git ignore rules and index tracking.",
+         {"repo_id": STRING, "branch": STRING, "paths": STRINGS}, ("repo_id", "branch", "paths"), True),
+    tool("preview_gitignore", "Review edits, exact path additions, or undo for the root .gitignore without changing the worktree.",
+         {"repo_id": STRING, "branch": STRING, "revision": STRING, "content": STRING, "paths": STRINGS,
+          "undo": BOOLEAN}, ("repo_id", "branch", "revision")),
+    tool("apply_gitignore", "Apply a reviewed .gitignore update without changing the Git index or any other file.",
+         {"review_id": STRING}, ("review_id",)),
     tool("inspect_repository", "Read local Git state. The remote check can run in the background without fetching.",
          {"repo_id": STRING, "branch": STRING, "remote": BOOLEAN, "background_sync": BOOLEAN}, ("repo_id",), True),
     tool("repository_sync", "Read a background remote check started by inspect_repository without waiting for the network.",
@@ -1106,6 +1209,8 @@ def serve(store, agent_only):
         "open_magpie": model_gateway.open_magpie,
         "reveal_repository": lambda repo_id: reveal_repository(store, repo_id),
         "git_diagnostic_context": store.git_diagnostic_context,
+        "read_gitignore": store.read_gitignore, "check_gitignore": store.check_gitignore,
+        "preview_gitignore": store.preview_gitignore, "apply_gitignore": store.apply_gitignore,
         "inspect_repository": store.inspect, "repository_sync": store.repository_sync, "preview_notes": store.preview_notes,
         "describe_commit_selection": store.describe_commit_selection, "resolve_coauthor": commit_metadata.coauthor,
         "commit_prompt_context": store.commit_prompt_context,

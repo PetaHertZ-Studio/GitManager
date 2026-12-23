@@ -578,6 +578,9 @@ function updateFileSelectionControls() {
   $("file-selection-summary").textContent = pickerText("selected", selected, files.length);
   $("show-all-files").hidden = !chosen("commit") || selected <= inView;
   $("show-all-files").textContent = pickerText("hiddenSelected", selected - inView);
+  const canEditIgnore = Boolean(state.view?.selected.path && !state.loadPending && !state.planning && !state.dispatching);
+  $("open-gitignore").disabled = !canEditIgnore;
+  $("ignore-selected-files").disabled = !canEditIgnore || !selected;
 }
 
 function paintAuthors() {

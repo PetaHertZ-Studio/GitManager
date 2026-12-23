@@ -3,6 +3,8 @@
 const pickerCopy = {
   changes: ["文件变更", "檔案變更", "Changed files"],
   chooseCommit: ["选择提交文件", "選擇提交檔案", "Select files to commit"],
+  ignoreRules: ["忽略规则", "忽略規則", "Ignore rules"],
+  ignoreSelected: ["忽略所选", "忽略所選", "Ignore selected"],
   filter: ["筛选文件路径", "篩選檔案路徑", "Filter file paths"],
   path: ["文件路径", "檔案路徑", "File path"],
   index: ["暂存区", "暫存區", "Index"],

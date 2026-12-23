@@ -782,6 +782,91 @@ jobs:
                 delivery.publish_release(release, "approved", [], lambda _: None)
             api.assert_not_called()
 
+    def test_manual_gitignore_adds_literal_paths_and_can_undo_creation(self):
+        name = "notes [draft]*.txt"
+        (self.source / name).write_text("keep my file")
+        (self.source / "notes d1.txt").write_text("also keep")
+        (self.source / "logs").mkdir()
+        (self.source / "logs" / "today.txt").write_text("log")
+        self.git("add", "staged")
+        index_before = self.git("ls-files", "--stage")
+        head_before = self.git("rev-parse", "HEAD")
+        current = self.store.read_gitignore(self.id, "main")
+        self.assertIsNone(current["content"])
+        review = self.store.preview_gitignore(self.id, "main", current["revision"],
+                                             paths=[name, "logs/", "tracked", ".gitignore"])
+        self.assertIn(r"+/notes\ \[draft\]\*.txt", review["diff"])
+        self.assertEqual([item["result"] for item in review["checks"]], ["added", "added", "tracked", "rule_file"])
+        self.assertFalse((self.source / ".gitignore").exists())
+        saved = self.store.apply_gitignore(review["review_id"])
+        self.assertEqual(self.store.apply_gitignore(review["review_id"]), saved)
+        checks = self.store.check_gitignore(self.id, "main", [name, "notes d1.txt", "logs/today.txt", "tracked"])
+        self.assertEqual([row["ignored"] for row in checks["matches"]], [True, False, True, False])
+        self.assertTrue(self.store.read_gitignore(self.id, "main")["can_undo"])
+        duplicate = self.store.preview_gitignore(self.id, "main", saved["revision"], paths=[name])
+        self.assertIsNone(duplicate["review_id"])
+        self.assertEqual(duplicate["checks"][0]["result"], "already_ignored")
+        self.assertEqual(self.git("ls-files", "--stage"), index_before)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head_before)
+        undo = self.store.preview_gitignore(self.id, "main", saved["revision"], undo=True)
+        self.assertIn("+++ /dev/null", undo["diff"])
+        self.store.apply_gitignore(undo["review_id"])
+        self.assertFalse((self.source / ".gitignore").exists())
+        self.assertEqual((self.source / name).read_text(), "keep my file")
+        self.assertFalse(self.store.read_gitignore(self.id, "main")["can_undo"])
+
+    def test_manual_gitignore_checks_all_sources_and_edits_linked_worktree(self):
+        beta = self.directory / "beta"
+        self.git("worktree", "add", "-b", "Beta", str(beta))
+        rules = beta / ".gitignore"
+        rules.write_bytes(b"*.log\r\n/tracked\r\n")
+        (beta / "nested").mkdir()
+        (beta / "nested" / ".gitignore").write_text("!keep.log\n")
+        (self.source / ".git" / "info" / "exclude").write_text("private.local\n")
+        global_rules = self.directory / "global-ignore"
+        global_rules.write_text("global.tmp\n")
+        self.git("config", "core.excludesFile", str(global_rules))
+        checked = self.store.check_gitignore(self.id, "Beta", ["tracked", "nested/keep.log", "private.local", "global.tmp"])
+        tracked, negated, local, global_match = checked["matches"]
+        self.assertTrue(tracked["tracked"] and tracked["ignored"])
+        self.assertFalse(negated["ignored"])
+        self.assertEqual((negated["source"], negated["line"], negated["pattern"]), ("nested/.gitignore", 1, "!keep.log"))
+        self.assertTrue(local["ignored"])
+        self.assertTrue(local["source"].endswith("info/exclude"))
+        self.assertEqual(global_match["source"], str(global_rules))
+        current = self.store.read_gitignore(self.id, "Beta")
+        edit = self.store.preview_gitignore(self.id, "Beta", current["revision"], content="/tracked\n/cache/\n")
+        self.assertIn("-*.log", edit["diff"])
+        saved = self.store.apply_gitignore(edit["review_id"])
+        self.assertEqual(rules.read_bytes(), b"/tracked\r\n/cache/\r\n")
+        self.assertFalse((self.source / ".gitignore").exists())
+        rules.write_text("# changed externally\n")
+        self.assertFalse(self.store.read_gitignore(self.id, "Beta")["can_undo"])
+        with self.assertRaisesRegex(git.Problem, "已变化"):
+            self.store.preview_gitignore(self.id, "Beta", saved["revision"], undo=True)
+
+    def test_manual_gitignore_rejects_stale_rules_and_newly_tracked_paths(self):
+        target = self.source / ".gitignore"
+        current = self.store.read_gitignore(self.id, "main")
+        review = self.store.preview_gitignore(self.id, "main", current["revision"], content="*.log\n")
+        target.write_text("# external change\n")
+        with self.assertRaisesRegex(git.Problem, "已变化"):
+            self.store.apply_gitignore(review["review_id"])
+        current = self.store.read_gitignore(self.id, "main")
+        review = self.store.preview_gitignore(self.id, "main", current["revision"], paths=["new.txt"])
+        (self.source / "new.txt").write_text("to track")
+        self.git("add", "new.txt")
+        with self.assertRaisesRegex(git.Problem, "跟踪或忽略状态已变化"):
+            self.store.apply_gitignore(review["review_id"])
+        self.assertEqual(target.read_text(), "# external change\n")
+        with self.assertRaises(git.Problem):
+            self.store.check_gitignore(self.id, "main", ["../outside"])
+        external = self.directory / "file"
+        target.rename(external)
+        target.symlink_to(external)
+        with self.assertRaisesRegex(git.Problem, "安全读取"):
+            self.store.read_gitignore(self.id, "main")
+
     def test_agent_review_uses_text_overrides_and_writes_gitignore_on_execution(self):
         (self.source / ".gitignore").write_text("/.claude/\n")
         self.git("add", ".gitignore")

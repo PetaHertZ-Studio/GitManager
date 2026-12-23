@@ -17,6 +17,7 @@
   <script src="commit-prompt.js" defer></script>
   <script src="target-picker.js" defer></script>
   <script src="repository-manager.js" defer></script>
+  <script src="gitignore-ui.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
@@ -237,9 +238,13 @@
             <header class="panel-head">
               <h2 id="files-title" data-picker-text="changes">文件变更</h2>
               <button id="choose-files" class="button quiet" data-picker-text="chooseCommit" type="button">选择提交文件</button>
+              <button id="open-gitignore" class="button quiet" data-picker-text="ignoreRules" type="button"
+                      aria-haspopup="dialog" aria-controls="gitignore-dialog" disabled>忽略规则</button>
               <div class="file-actions" id="file-actions" hidden>
                 <span id="file-selection-summary" class="fine" aria-live="polite"></span>
                 <button id="select-all-files" class="button quiet" type="button" aria-controls="files">全选</button>
+                <button id="ignore-selected-files" class="button quiet" data-picker-text="ignoreSelected" type="button"
+                        aria-haspopup="dialog" aria-controls="gitignore-dialog" disabled>忽略所选</button>
               </div>
             </header>
             <div id="file-browser">
@@ -507,6 +512,44 @@
       </div>
       <footer class="panel-foot"><button type="submit" class="button primary" id="repo-init-submit">预览初始化</button></footer>
     </form>
+  </dialog>
+
+  <dialog id="gitignore-dialog" aria-labelledby="gitignore-title">
+    <header class="dialog-head">
+      <h2 id="gitignore-title">忽略规则</h2>
+      <button id="gitignore-close" type="button" class="button quiet icon-button" aria-label="关闭" data-close="gitignore-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </header>
+    <div class="dialog-body">
+      <p id="gitignore-target" class="fine"></p>
+      <div id="gitignore-editor" hidden>
+        <label>根目录 .gitignore
+          <textarea id="gitignore-content" class="mono" rows="8" spellcheck="false" placeholder="例如 *.log 或 /build/"></textarea>
+        </label>
+        <section class="gitignore-paths">
+          <label>仓库内相对路径，每行一个
+            <textarea id="gitignore-paths" class="mono" rows="3" spellcheck="false" placeholder="例如 tmp/debug.log 或 build/"></textarea>
+          </label>
+          <div class="note-actions">
+            <button id="gitignore-check" type="button" class="button">检查命中规则</button>
+            <button id="gitignore-add" type="button" class="button">预览添加路径</button>
+          </div>
+        </section>
+      </div>
+      <section id="gitignore-preview" aria-labelledby="gitignore-preview-title" hidden>
+        <h3 id="gitignore-preview-title">确认规则变更</h3>
+        <p class="fine">保存会更新工作树里的 .gitignore。你可以在文件列表中单独选择它提交。</p>
+        <pre id="gitignore-diff" class="output" tabindex="0" aria-label=".gitignore 差异"></pre>
+      </section>
+      <ul id="gitignore-matches" class="gitignore-matches" aria-label="路径检查结果" hidden></ul>
+      <p id="gitignore-status" class="fine" role="status"></p>
+      <p id="gitignore-error" class="error" role="alert" hidden></p>
+    </div>
+    <footer class="panel-foot">
+      <button id="gitignore-undo" type="button" class="button quiet" hidden>撤销上次保存</button>
+      <button id="gitignore-review" type="button" class="button primary" hidden>预览规则变更</button>
+      <button id="gitignore-back" type="button" class="button quiet" hidden>返回编辑</button>
+      <button id="gitignore-apply" type="button" class="button primary" hidden>确认保存</button>
+    </footer>
   </dialog>
 
   <dialog id="special-git-dialog" aria-labelledby="special-git-title">

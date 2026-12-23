@@ -6,12 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
-import tempfile
 
 import model_gateway
 import repository as repo
+from gitignore_rules import read as read_gitignore, rule, write as write_gitignore
 
 AGENT_DIRS = {".agents", ".antigravity", ".augment", ".claude", ".cline", ".clinerules", ".codex", ".cursor",
               ".gemini", ".kiro", ".opencode", ".roo", ".windsurf"}
@@ -147,32 +146,7 @@ def inspect(root, branch, actions, remote_sha, all_candidates=True, agent_only=F
 
 
 def gitignore(path):
-    if not path:
-        return ""
-    target = Path(path) / ".gitignore"
-    if target.is_symlink():
-        raise repo.Problem(".gitignore 是符号链接，无法安全写入。")
-    try:
-        if target.stat().st_size > 256 * 1024:
-            raise repo.Problem(".gitignore 超过可预览大小。")
-        return target.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return ""
-    except (OSError, UnicodeError) as exc:
-        raise repo.Problem(".gitignore 需要是可读的 UTF-8 文件。") from exc
-
-
-def write_gitignore(path, content):
-    target = Path(path) / ".gitignore"
-    permissions = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-    try:
-        temporary.write_bytes(content.encode("utf-8"))
-        temporary.chmod(permissions)
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
+    return (read_gitignore(path)["content"] or "") if path else ""
 
 
 def snippet(root, name, candidate, worktree):
@@ -317,12 +291,6 @@ def snapshot(root, branch, actions, remote_sha):
             if any(state.startswith("working:") for state in data["states"]):
                 working.append((path, sorted(data["states"]), repo.file_data(worktree, path, allow_codex=True)))
     return repo.fingerprint([branch["sha"], list(actions), remote_sha, gitignore(worktree), sorted(working)])
-
-
-def rule(path):
-    if any(char in path for char in ("\r", "\n", "\0")):
-        raise repo.Problem("含换行的路径需手动配置忽略。")
-    return "/" + "".join("\\" + char if char in "\\*[?] " else char for char in path)
 
 
 def append_rules(content, rules):

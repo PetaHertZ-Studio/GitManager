@@ -100,6 +100,12 @@ publish_artifact 在我的电脑上新建一个私有 Artifact。只添加清单
 
 文件较多时，可以按路径筛选。「全选匹配项」只勾选当前匹配的可选文件，其他已选文件仍会进入计划。清空筛选框可以核对完整选择。
 
+### 管理忽略规则
+
+- 在文件列表勾选文件后点「忽略所选」，预览逐路径的精确规则，再确认保存。已跟踪的文件会单独标明，Git 会继续跟踪它们。
+- 「忽略规则」可以直接编辑根目录的 `.gitignore`，支持新增、修改和移除规则。也可以逐行填写相对路径，预览添加文件或目录。
+- 「检查命中规则」显示已保存规则的来源、行号和匹配结果。保存后可在同一工作树撤销最近一次看板保存，前提是文件之后没有被改动。
+
 ## 配置远程与首次推送
 
 如果「远程同步」已经显示目标仓库，直接核对远程分支即可。看板无法确定远程目标时，点「配置远程」，根据项目情况选择一种方式。
@@ -217,6 +223,7 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
 - `remote-config.js`
 - `commit-prompt.js`
 - `repository-manager.js`
+- `gitignore-ui.js`
 - `icons/git-management.png`
 
 将下列 JSON 作为 `capabilities` 参数。权限管理由 Magpie 内置提供。页面只调用 `git-dashboard`，无需给页面添加 `git-dashboard-agent`。
@@ -241,6 +248,7 @@ publish_artifact 时带上原 id 和刚读取的 version，保留原地址。
         "preview_repository_init", "initialize_repository", "inspect_repository", "repository_sync",
         "preview_remote_add", "add_remote", "list_github_remote_owners", "preview_github_remote", "create_github_remote",
         "review_agent_files", "list_dashboard_models", "run_dashboard_model", "open_magpie", "git_diagnostic_context",
+        "read_gitignore", "check_gitignore", "preview_gitignore", "apply_gitignore",
         "preview_notes", "describe_commit_selection", "commit_prompt_context",
         "resolve_coauthor", "integration_sources", "analyze_integration",
         "integration_file", "preview_integration", "prepare_plan", "confirm_plan",
